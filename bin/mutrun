@@ -1,0 +1,872 @@
+#!/usr/bin/env python3
+"""Runs a plan of mutants that a reviewer wrote, with no model in the loop. A mutant is one
+exact text edit of one file and the test command that has to catch it; every mutant runs on
+its own, in a clean clone of the tree, and the clone is put back before the next one.
+
+    mutrun [--jobs N] [--timeout SEC] [--out DIR] [--keep] PLAN.toml
+
+The plan, the verdicts and an example: README.md at the top of the mutrun repository.
+stdout: one line per baseline and per mutant, then a summary line. DIR/result.json holds the
+same, DIR/<id>.log the output of each mutant, DIR/baseline/ and DIR/setup/ the rest.
+Exit 0 when every mutant met its expectation, 1 when one did not, 2 when the plan or the
+command line cannot be used (nothing has been made then), 3 when mutrun failed in itself or
+left a clone behind, 130 when it was interrupted. The clones go and DIR/result.json is
+written on every way out but KILL.
+"""
+import argparse
+import json
+import math
+import os
+import posixpath
+import queue
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+
+try:
+    import tomllib
+except ImportError:  # Python older than 3.11
+    tomllib = None
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+PLAN_KEYS = {"repo", "ref", "cwd", "setup", "check", "suite", "mutant"}
+MUTANT_KEYS = {"id", "file", "old", "new", "test", "suite", "witness", "expect"}
+EXPECTS = ("killed", "survived")
+VERDICTS = ("killed", "survived", "accidental", "invalid", "not-applicable", "timeout",
+            "broken-baseline", "not-run")
+GRACE = 2.0           # seconds from TERM to KILL for what is left of a process group
+SETUP_FLOOR = 600.0   # seconds: setup gets the timeout of a test or this, the longer of the two
+# Variables that point git at another repository, index or work tree. Git in a clone, the calls
+# of mutrun and those of a test alike, has to see that clone and nothing else.
+GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+                 "GIT_PREFIX")
+ENV = {k: v for k, v in os.environ.items() if k not in GIT_REDIRECTS}
+
+STOP = threading.Event()   # set on an interrupt: no new process starts
+RUNNING = set()            # the processes running now, each the leader of its own group
+RUNNING_LOCK = threading.Lock()
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+DEFER = {"on": False, "pending": None}   # a signal that came while a clone was being made
+
+
+def interrupt(signum, frame):
+    """INT, TERM and HUP alike. While `git worktree add` runs the signal waits for it to end, so
+    that no clone is left half made and unnamed."""
+    if DEFER["on"]:
+        DEFER["pending"] = signum
+        return
+    raise KeyboardInterrupt
+
+
+def ignore_signals():
+    """INT, TERM and HUP do nothing any more: no signal cuts the cleanup short."""
+    for s in SIGNALS:
+        signal.signal(s, signal.SIG_IGN)
+
+
+class PlanError(Exception):
+    """The plan or the command line cannot be used: exit 2, with nothing made."""
+
+
+class Mutant:
+    def __init__(self, ident, file, old, new, command, suite, witness, expect):
+        self.id, self.file, self.old, self.new = ident, file, old, new
+        self.command, self.suite, self.witness, self.expect = command, suite, witness, expect
+        self.verdict, self.detail, self.seconds, self.log = "", "", 0.0, ""
+        self.baseline = None
+
+    @property
+    def met(self):
+        return self.verdict == self.expect
+
+
+class Baseline:
+    """One distinct test command, run once on the clean tree before its mutants."""
+
+    def __init__(self, command):
+        self.command, self.suites, self.mutants = command, [], []
+        self.name, self.log = "", ""
+        self.verdict, self.detail, self.code, self.seconds = "", "", None, 0.0
+
+
+class Clone:
+    def __init__(self, name, path):
+        self.name, self.path = name, path
+        self.retired = ""   # why the clone is not used any more
+        self.removed = False
+        self.note = ""
+
+
+class Plan:
+    pass
+
+
+def git(where, *args):
+    """git in the tree WHERE. No hooks run, and a path is a path, never a pattern. In a session
+    of its own, so that a Ctrl-C at the terminal reaches mutrun alone and never stops a
+    checkout half way."""
+    return subprocess.run(["git", "--literal-pathspecs", "-C", where, "-c", "core.hooksPath=/dev/null",
+                           *args], env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          start_new_session=True)
+
+
+def text(table, key, where, required=True, empty=False):
+    if key not in table:
+        if required:
+            raise PlanError(f"{where}: `{key}` is missing")
+        return None
+    value = table[key]
+    if not isinstance(value, str):
+        raise PlanError(f"{where}: `{key}` must be a string")
+    if not empty and not value.strip():
+        raise PlanError(f"{where}: `{key}` is empty")
+    return value
+
+
+def inside(value, where, key, dot=False):
+    """A path relative to the tree that stays inside it."""
+    if "\0" in value or value.startswith("/") or ".." in value.split("/"):
+        raise PlanError(f"{where}: `{key}` must be a path inside the tree: {value}")
+    norm = posixpath.normpath(value)
+    if norm == "." and not dot:
+        raise PlanError(f"{where}: `{key}` must name a file: {value}")
+    return norm
+
+
+def plan_data(path):
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except OSError as e:
+        raise PlanError(f"cannot read the plan {path}: {e.strerror}")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise PlanError(f"the plan {path} is no TOML: {e}")
+    return data
+
+
+def plan_gates(data):
+    check = data.get("check", {})
+    if not isinstance(check, dict):
+        raise PlanError('plan: `check` must be a table, such as { ".sh" = ["sh -n {file}"] }')
+    gates = {}
+    for suffix, commands in check.items():
+        if isinstance(commands, str):
+            commands = [commands]
+        if (not isinstance(commands, list) or not commands
+                or not all(isinstance(c, str) and c.strip() for c in commands)):
+            raise PlanError(f"plan: check.{json.dumps(suffix)} must be a list of commands")
+        gates[suffix] = commands
+    return gates
+
+
+def plan_suites(data):
+    suites = data.get("suite", {})
+    if not isinstance(suites, dict):
+        raise PlanError("plan: `suite` must be tables, [suite.NAME] with `run`")
+    runs = {}
+    for name, table in suites.items():
+        where = f"suite {name}"
+        if not NAME.match(name):
+            raise PlanError(f"{where}: a name has letters, digits, '.', '_' and '-' only")
+        if not isinstance(table, dict):
+            raise PlanError(f"{where}: must be a table with `run`")
+        extra = sorted(set(table) - {"run"})
+        if extra:
+            raise PlanError(f"{where}: unknown key(s): {', '.join(extra)}")
+        runs[name] = text(table, "run", where)
+    return runs
+
+
+def plan_mutant(i, m, runs, seen):
+    where = f"mutant #{i}"
+    if not isinstance(m, dict):
+        raise PlanError(f"{where}: must be a table")
+    if isinstance(m.get("id"), str):
+        where = f"mutant {m['id']}"
+    extra = sorted(set(m) - MUTANT_KEYS)
+    if extra:
+        raise PlanError(f"{where}: unknown key(s): {', '.join(extra)}")
+    ident = text(m, "id", where)
+    if not NAME.match(ident):
+        raise PlanError(f"{where}: the id names its log: letters, digits, '.', '_' and '-' only")
+    if ident.casefold() in seen:   # M1 and m1 would share one log on this volume
+        raise PlanError(f"{where}: the id is given twice, in some letter case")
+    seen.add(ident.casefold())
+    file = inside(text(m, "file", where), where, "file")
+    old = text(m, "old", where)
+    new = text(m, "new", where, empty=True)
+    if old == new:
+        raise PlanError(f"{where}: `new` is the same as `old`")
+    command, suite = mutant_command(m, where, runs)
+    witness, expect = mutant_expect(m, where)
+    return Mutant(ident, file, old, new, command, suite, witness, expect)
+
+
+def mutant_command(m, where, runs):
+    if ("test" in m) == ("suite" in m):
+        raise PlanError(f"{where}: give exactly one of `test` and `suite`"
+                        + (", not both" if "test" in m else ""))
+    suite = text(m, "suite", where, required=False)
+    if suite is not None:
+        if suite not in runs:
+            raise PlanError(f"{where}: no such suite: {suite}")
+        command = runs[suite]
+    else:
+        command = text(m, "test", where)
+    return command, suite
+
+
+def mutant_expect(m, where):
+    witness = text(m, "witness", where, required=False)
+    expect = text(m, "expect", where, required=False) or "killed"
+    if expect not in EXPECTS:
+        raise PlanError(f"{where}: `expect` is killed or survived, not {expect}")
+    if expect == "killed" and witness is None:
+        # A suite that cannot run beside itself is green at the baseline, alone, and red
+        # under every mutant, in parallel: without a witness that red counts as a kill.
+        raise PlanError(f"{where}: a mutant expected to be killed needs a `witness`")
+    return witness, expect
+
+
+def load_plan(path):
+    if tomllib is None:
+        raise PlanError("needs Python 3.11 or newer, for tomllib")
+    data = plan_data(path)
+    extra = sorted(set(data) - PLAN_KEYS)
+    if extra:
+        raise PlanError(f"plan: unknown key(s): {', '.join(extra)}")
+    plan = Plan()
+    plan.path = os.path.abspath(path)
+    plan.repo = text(data, "repo", "plan")
+    if not os.path.isabs(plan.repo):
+        raise PlanError(f"plan: `repo` must be an absolute path: {plan.repo}")
+    plan.ref = text(data, "ref", "plan", required=False) or "HEAD"
+    plan.cwd = inside(text(data, "cwd", "plan", required=False) or ".", "plan", "cwd", dot=True)
+    plan.setup = text(data, "setup", "plan", required=False)
+
+    plan.gates = plan_gates(data)
+    runs = plan_suites(data)
+
+    raw = data.get("mutant")
+    if not isinstance(raw, list) or not raw:
+        raise PlanError("plan: no [[mutant]]")
+    plan.mutants, seen = [], set()
+    for i, m in enumerate(raw, 1):
+        plan.mutants.append(plan_mutant(i, m, runs, seen))
+    return plan
+
+
+def open_repo(plan):
+    """The commit the clones are made of; the plan holds a worktree, a ref and a cwd that fit."""
+    if not os.path.isdir(plan.repo):
+        raise PlanError(f"plan: `repo` is no directory: {plan.repo}")
+    top = git(plan.repo, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        raise PlanError(f"plan: `repo` is no git worktree: {plan.repo}")
+    if os.path.realpath(top.stdout.strip()) != os.path.realpath(plan.repo):
+        raise PlanError(f"plan: `repo` must be the top of its worktree, {top.stdout.strip()}")
+    r = git(plan.repo, "rev-parse", "--verify", "--quiet", "--end-of-options", plan.ref + "^{commit}")
+    if r.returncode != 0:
+        raise PlanError(f"plan: `ref` names no commit in the repo: {plan.ref}")
+    commit = r.stdout.strip()
+    r = git(plan.repo, "cat-file", "-t", f"{commit}:{'' if plan.cwd == '.' else plan.cwd}")
+    if r.stdout.strip() != "tree":
+        raise PlanError(f"plan: `cwd` is no directory of the tree at {plan.ref}: {plan.cwd}")
+    return commit
+
+
+def out_dir(value, repo):
+    """The absolute path of --out, which must be new or empty and outside the repo."""
+    out = os.path.abspath(value)
+    if os.path.islink(out) or (os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out))):
+        raise PlanError(f"--out must be a new or an empty directory: {out}")
+    real, top = os.path.realpath(out), os.path.realpath(repo)
+    if real == top or real.startswith(top + os.sep):
+        raise PlanError(f"--out must lie outside the repo: {out}")
+    return out
+
+
+def occurrences(data, needle):
+    """How often NEEDLE starts in DATA, overlaps counted: 'aa' is twice in 'aaa'."""
+    n, i = 0, data.find(needle)
+    while i >= 0:
+        n += 1
+        i = data.find(needle, i + 1)
+    return n
+
+
+def drop_bytecode(path):
+    """Removes the cached bytecode of a Python file beside it. Python takes the cache when the
+    whole seconds of the mtime and the size match, so an edit of the same size made in the same
+    second as the cache would run the code from before it, a mutant or the clean one."""
+    if not path.endswith(".py"):
+        return
+    folder, name = os.path.split(path)
+    cache, stem = os.path.join(folder, "__pycache__"), name[:-3] + "."
+    try:
+        names = os.listdir(cache)
+    except OSError:
+        return
+    for n in names:
+        if n.startswith(stem) and n.endswith(".pyc"):
+            try:
+                os.remove(os.path.join(cache, n))
+            except OSError:
+                pass
+
+
+def end_group(proc):
+    """TERM to the process group of PROC, KILL after GRACE seconds to whatever is left of it,
+    and PROC reaped. After a test that ended by itself the group is mostly gone already: what it
+    left running would go on writing into the clone."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        proc.wait()
+        return
+    deadline = time.monotonic() + GRACE
+    while time.monotonic() < deadline:
+        proc.poll()
+        try:
+            os.killpg(proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            break
+        time.sleep(0.05)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    proc.wait()
+
+
+def run_command(command, cwd, log, timeout):
+    """sh -c COMMAND in CWD, its output into the open file LOG, in a process group of its own.
+    Returns the exit code, None after a timeout or an interrupt, and the seconds it took."""
+    if STOP.is_set():
+        return None, 0.0
+    log.flush()
+    started = time.monotonic()
+    proc = subprocess.Popen(command, shell=True, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    with RUNNING_LOCK:
+        RUNNING.add(proc)
+    code = None
+    try:
+        if not STOP.is_set():
+            code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        end_group(proc)
+        with RUNNING_LOCK:
+            RUNNING.discard(proc)
+    return code, time.monotonic() - started
+
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def write_bytes(path, data):
+    with open(path, "wb") as f:   # in place: the inode and the mode stay
+        f.write(data)
+
+
+class Run:
+    def __init__(self, plan, commit, out, jobs, timeout, keep):
+        self.plan, self.commit, self.out = plan, commit, out
+        self.jobs, self.timeout, self.keep = jobs, timeout, keep
+        self.clones, self.threads = [], []
+        self.interrupted = False
+        self.failures = []   # what went wrong inside mutrun itself: exit 3
+        self.mute = []       # streams whose reader went away
+        self.say_lock = threading.Lock()
+        self.baselines = []
+        by_command = {}
+        for m in plan.mutants:
+            b = by_command.get(m.command)
+            if b is None:
+                b = by_command[m.command] = Baseline(m.command)
+                self.baselines.append(b)
+            if m.suite and m.suite not in b.suites:
+                b.suites.append(m.suite)
+            b.mutants.append(m)
+            m.baseline = b
+        inline = 0
+        for b in self.baselines:
+            if b.suites:
+                b.name, file = b.suites[0], f"suite-{b.suites[0]}.log"
+            else:
+                inline += 1
+                b.name = file = f"test-{inline}"
+                file += ".log"
+            b.log = os.path.join(out, "baseline", file)
+
+    def say(self, line, err=False):
+        """A line on stdout or stderr. A reader that went away (`mutrun … | head`) ends the
+        lines, not the run: the mutants go on and result.json is written as always."""
+        stream = sys.stderr if err else sys.stdout
+        with self.say_lock:
+            if stream in self.mute:
+                return
+            try:
+                print(line, file=stream, flush=True)
+            except (OSError, ValueError):
+                self.mute.append(stream)
+                try:   # what is still buffered goes nowhere at exit, with no second error
+                    null = os.open(os.devnull, os.O_WRONLY)
+                    os.dup2(null, stream.fileno())
+                    os.close(null)
+                except (OSError, ValueError):
+                    pass
+
+    def retire(self, clone, why):
+        if not clone.retired:
+            clone.retired = why
+            self.say(f"mutrun: clone {clone.name} is not used any more: {why}", err=True)
+
+    def check_clean(self, clone, after):
+        if clone.retired:
+            return
+        # Every untracked file, whatever status.showUntrackedFiles of the user says.
+        r = git(clone.path, "status", "--porcelain", "--untracked-files=all")
+        if r.returncode != 0:
+            self.retire(clone, f"git status failed after {after}: {r.stderr.strip()}")
+        elif r.stdout.strip():
+            lines = r.stdout.rstrip("\n").splitlines()
+            self.retire(clone, f"after {after} git status shows: " + "; ".join(lines[:5])
+                        + ("; ..." if len(lines) > 5 else ""))
+
+    # --- threads -----------------------------------------------------------------------------
+
+    def start(self, target, *args):
+        t = threading.Thread(target=target, args=args, daemon=True)
+        self.threads.append(t)
+        t.start()
+        return t
+
+    def wait(self, threads):
+        for t in threads:
+            while t.is_alive():
+                t.join(0.2)
+
+    def guarded(self, clone, job, work):
+        try:
+            work(clone, job)
+        except Exception as e:   # the clone may be in any state now
+            job.detail = f"mutrun failed: {e!r}"
+            self.failures.append(f"in {clone.name}: {e!r}")
+            self.retire(clone, f"mutrun failed in it: {e!r}")
+
+    def together(self, work):
+        """WORK(clone, clone) at once in every clone still in use."""
+        self.wait([self.start(self.guarded, c, c, work) for c in self.clones if not c.retired])
+
+    def spread(self, jobs, work):
+        """Every clone still in use takes the next job until none is left; a retired clone
+        takes no more. A job no clone took keeps an empty verdict."""
+        todo = queue.SimpleQueue()
+        for job in jobs:
+            todo.put(job)
+
+        def loop(clone):
+            while not clone.retired and not STOP.is_set():
+                try:
+                    job = todo.get_nowait()
+                except queue.Empty:
+                    return
+                self.guarded(clone, job, work)
+
+        self.wait([self.start(loop, c) for c in self.clones if not c.retired])
+
+    # --- the steps -----------------------------------------------------------------------------
+
+    def make_clones(self):
+        os.makedirs(os.path.join(self.out, "clones"))
+        for k in range(1, min(self.jobs, len(self.plan.mutants)) + 1):
+            path = os.path.join(self.out, "clones", f"c{k}")
+            DEFER["on"] = True   # a signal now waits until the clone is made and named
+            try:
+                r = git(self.plan.repo, "worktree", "add", "--detach", path, self.commit)
+                if r.returncode == 0 or os.path.lexists(path):
+                    self.clones.append(Clone(f"c{k}", path))
+            finally:
+                DEFER["on"] = False
+            if r.returncode != 0:
+                self.say(f"mutrun: cannot make clone c{k}: {r.stderr.strip()}", err=True)
+                if self.clones and self.clones[-1].path == path:   # what git left: removed at the end
+                    self.clones[-1].retired = "git worktree add failed"
+            if DEFER["pending"] is not None:
+                raise KeyboardInterrupt
+            if r.returncode != 0:
+                break
+
+    def setup(self, clone, _):
+        if self.plan.setup:
+            os.makedirs(os.path.join(self.out, "setup"), exist_ok=True)
+            path = os.path.join(self.out, "setup", f"{clone.name}.log")
+            with open(path, "a", encoding="utf-8") as log:
+                log.write(f"# mutrun setup in {clone.name}: {self.plan.setup}\n")
+                code, seconds = run_command(self.plan.setup, os.path.join(clone.path, self.plan.cwd),
+                                            log, max(self.timeout, SETUP_FLOOR))
+            if STOP.is_set():
+                return
+            if code != 0:
+                how = "timed out" if code is None else f"exit {code}"
+                self.retire(clone, f"setup {how} after {seconds:.1f}s, see {path}")
+                return
+        self.check_clean(clone, "setup" if self.plan.setup else "the clone was made")
+
+    def run_baseline(self, clone, b):
+        os.makedirs(os.path.dirname(b.log), exist_ok=True)
+        with open(b.log, "a", encoding="utf-8") as log:
+            log.write(f"# mutrun baseline {b.name} in {clone.name}, unmutated\n# test: {b.command}\n")
+            code, b.seconds = run_command(b.command, os.path.join(clone.path, self.plan.cwd), log,
+                                          self.timeout)
+        if STOP.is_set():
+            return
+        b.code = code
+        if code == 0:
+            b.verdict = "green"
+        elif code is None:
+            b.verdict, b.detail = "timeout", f"after {self.timeout:g}s"
+        else:
+            b.verdict, b.detail = "red", f"exit {code}"
+        n = len(b.mutants)
+        state = "green" if b.verdict == "green" else f"{b.verdict.upper()} ({b.detail})"
+        what = "suite " + ", ".join(b.suites) if b.suites else b.name
+        tail = "" if b.suites else f": {b.command}"
+        self.say(f"baseline {what}: {state} {b.seconds:.1f}s, {n} mutant{'' if n == 1 else 's'}{tail}")
+        self.check_clean(clone, f"baseline {b.name}")
+
+    def not_applicable(self, clone, m, target):
+        if os.path.islink(target):
+            return f"{m.file} is a symlink"
+        real, top = os.path.realpath(target), os.path.realpath(clone.path)
+        if not real.startswith(top + os.sep):
+            return f"{m.file} lies outside the tree"
+        if git(clone.path, "ls-files", "--error-unmatch", "--", m.file).returncode != 0:
+            return f"{m.file} is not tracked at {self.plan.ref}"
+        if not os.path.isfile(target):
+            return f"{m.file} is no file"
+        return ""
+
+    def original_of(self, clone, m, target):
+        m.verdict, m.detail = "not-applicable", self.not_applicable(clone, m, target)
+        if not m.detail:
+            try:
+                original = read_bytes(target)
+            except OSError as e:
+                m.detail = f"{m.file} cannot be read: {e.strerror}"
+            else:
+                n = occurrences(original, m.old.encode("utf-8"))
+                if n != 1:
+                    m.detail = f"old found {n} time{'' if n == 1 else 's'} in {m.file}"
+                return original
+        return None
+
+    def test(self, m, cwd, log):
+        log.write("# test output follows\n")
+        log.flush()
+        begin = os.path.getsize(m.log)
+        code, _ = run_command(m.command, cwd, log, self.timeout)
+        if STOP.is_set():
+            m.verdict, m.detail = "not-run", "interrupted"
+        elif code is None:
+            m.verdict, m.detail = "timeout", f"after {self.timeout:g}s"
+        elif code == 0:
+            m.verdict = "survived"
+        else:
+            with open(m.log, "rb") as f:
+                f.seek(begin)
+                found = m.witness is None or m.witness.encode("utf-8") in f.read()
+            m.verdict = "killed" if found else "accidental"
+            if not found:
+                m.detail = "witness not found"
+
+    def run_mutant(self, clone, m):
+        m.log = os.path.join(self.out, m.id + ".log")
+        started = time.monotonic()
+        target = os.path.join(clone.path, m.file)
+        cwd = os.path.join(clone.path, self.plan.cwd)
+        with open(m.log, "a", encoding="utf-8") as log:
+            log.write(f"# mutrun {m.id} in {clone.name}: {m.file}\n# test: {m.command}\n")
+            original = self.original_of(clone, m, target)
+            if m.detail:
+                log.write(f"# not-applicable: {m.detail}\n")
+                self.finish(m, started)
+                return
+            m.verdict = ""
+            try:
+                write_bytes(target, original.replace(m.old.encode("utf-8"), m.new.encode("utf-8"), 1))
+                drop_bytecode(target)
+                self.gates(m, target, cwd, log)
+                if not m.verdict:
+                    self.test(m, cwd, log)
+            finally:
+                self.restore(clone, m, target, original)
+            log.write(f"# verdict: {m.verdict}{' (' + m.detail + ')' if m.detail else ''}\n")
+        self.finish(m, started)
+
+    def gates(self, m, target, cwd, log):
+        for gate in self.plan.gates.get(posixpath.splitext(m.file)[1], []):
+            command = gate.replace("{file}", shlex.quote(target))
+            log.write(f"# gate: {command}\n")
+            code, _ = run_command(command, cwd, log, self.timeout)
+            if STOP.is_set():
+                m.verdict, m.detail = "not-run", "interrupted"
+            elif code is None:
+                m.verdict, m.detail = "invalid", f"gate timed out: {gate}"
+            elif code != 0:
+                m.verdict, m.detail = "invalid", f"gate exit {code}: {gate}"
+            if m.verdict:
+                return
+
+    def restore(self, clone, m, target, original):
+        """mutrun writes back the bytes it read, then git checks the file out, then the bytes
+        are compared. git alone is not enough: a test that sets the mtime back leaves the mutant
+        with the size and the mtime the index holds, and git takes it for the clean file."""
+        try:
+            write_bytes(target, original)
+        except OSError:
+            pass
+        r = git(clone.path, "checkout", "--", m.file)
+        try:
+            back = read_bytes(target)
+        except OSError:
+            back = None
+        if r.returncode != 0 or back != original:
+            why = r.stderr.strip() or "the content differs"
+            left = "" if back == original else "; the file is LEFT MUTATED in the clone"
+            self.retire(clone, f"git checkout did not restore {m.file} after {m.id} ({why}){left}")
+        drop_bytecode(target)
+        self.check_clean(clone, m.id)
+
+    def finish(self, m, started):
+        m.seconds = time.monotonic() - started
+        self.say(self.line(m))
+
+    def line(self, m):
+        verdict = m.verdict if m.met else m.verdict.upper()
+        detail = f" ({m.detail})" if m.detail else ""
+        what = f"suite {m.suite}" if m.suite else f"test: {m.command}"
+        return f"{m.id} {verdict}{detail} {m.seconds:.1f}s {what}"
+
+    def unrun(self, m, verdict, detail):
+        """A mutant that is not run: its verdict, a log that says why, its line."""
+        m.verdict, m.detail = verdict, detail
+        m.log = os.path.join(self.out, m.id + ".log")
+        try:
+            with open(m.log, "a", encoding="utf-8") as log:
+                log.write(f"# mutrun {m.id}: {m.file}\n# test: {m.command}\n# {verdict}: {detail}\n")
+        except OSError as e:
+            self.failures.append(f"the log of {m.id}: {e!r}")
+        self.say(self.line(m))
+
+    def remove_clones(self):
+        for c in self.clones:
+            if self.keep:
+                c.note = "kept"
+                self.say(f"mutrun: kept clone {c.name}: {c.path}; remove it with: git -C "
+                         f"{shlex.quote(self.plan.repo)} worktree remove {shlex.quote(c.path)}", err=True)
+                continue
+            try:
+                r = git(self.plan.repo, "worktree", "remove", c.path)
+                c.removed, c.note = r.returncode == 0, r.stderr.strip()
+            except Exception as e:
+                c.note = f"mutrun failed: {e!r}"
+            if not c.removed:
+                self.say(f"mutrun: clone {c.name} not removed: {c.path}: {c.note}", err=True)
+        try:
+            os.rmdir(os.path.join(self.out, "clones"))
+        except OSError:
+            pass
+
+    def stop(self):
+        """No new process starts, the running ones are ended, the threads come back."""
+        STOP.set()
+        with RUNNING_LOCK:
+            procs = list(RUNNING)
+        for p in procs:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        self.wait(self.threads)
+
+    def why_unrun(self, m):
+        b = m.baseline
+        if m.detail:
+            why = m.detail
+        elif self.interrupted:
+            why = "interrupted"
+        elif b.verdict == "not-run":
+            why = f"baseline {b.name} not run: {b.detail}"
+        else:
+            why = "no clean clone was left"
+        return why
+
+    def settle(self):
+        """A verdict and a reason for every baseline and mutant that was not run."""
+        for b in self.baselines:
+            if not b.verdict:
+                b.verdict = "not-run"
+                b.detail = b.detail or ("interrupted" if self.interrupted else "no clean clone was left")
+        for m in self.plan.mutants:
+            if not m.verdict:
+                self.unrun(m, "not-run", self.why_unrun(m))
+
+    def steps(self):
+        self.make_clones()
+        self.together(self.setup)
+        self.spread(self.baselines, self.run_baseline)
+        todo = []
+        for m in self.plan.mutants:
+            b = m.baseline
+            if b.verdict in ("red", "timeout"):
+                self.unrun(m, "broken-baseline", f"baseline {b.name} {b.detail}")
+            elif b.verdict == "green":
+                todo.append(m)
+        self.spread(todo, self.run_mutant)
+
+    def tidy(self, work, *args):
+        """WORK(*ARGS) on the way out: a failure is noted, and the next step still runs."""
+        try:
+            work(*args)
+            return True
+        except Exception as e:
+            self.failures.append(f"{work.__name__}: {e!r}")
+            return False
+
+    def go(self):
+        """The steps, then on every way out the process can catch (the end, an interrupt, an
+        exception, a reader gone): the running tests ended, the clones removed, result.json
+        written, the summary line."""
+        started = time.monotonic()
+        try:
+            try:
+                self.steps()
+            finally:   # a signal that comes as the steps end is caught all the same
+                ignore_signals()
+        except KeyboardInterrupt:
+            self.interrupted = True
+        except BaseException as e:
+            self.failures.append(f"{e!r}\n{traceback.format_exc()}")
+        ignore_signals()   # again: a signal may have cut the first call short
+        if self.interrupted or self.failures:
+            self.tidy(self.stop)
+            self.say("mutrun: interrupted" if self.interrupted else
+                     "mutrun: failed: " + self.failures[-1].rstrip(), err=True)
+        self.tidy(self.settle)
+        self.tidy(self.remove_clones)
+        wall = time.monotonic() - started
+        left = [c for c in self.clones if not c.removed and c.note != "kept"]
+        if self.interrupted:
+            code = 130
+        elif self.failures or left:
+            code = 3
+        else:
+            code = 0 if all(m.met for m in self.plan.mutants) else 1
+        if not self.tidy(self.write_result, wall, code, left) and code != 130:
+            code = 3
+        self.tidy(self.summary, wall, left)
+        return code
+
+    def counts(self):
+        return {v: sum(m.verdict == v for m in self.plan.mutants) for v in VERDICTS}
+
+    def summary(self, wall, left):
+        mutants = self.plan.mutants
+        met = sum(m.met for m in mutants)
+        tally = ", ".join(f"{v} {n}" for v, n in self.counts().items() if n)
+        trouble = (f"; clones left: {len(left)}" if left else "") + \
+                  (f"; mutrun failed: {len(self.failures)}" if self.failures else "")
+        self.say(f"mutrun: {len(mutants)} mutant{'' if len(mutants) == 1 else 's'}, {met} met the "
+                 f"expectation, {len(mutants) - met} did not: {tally}; {len(self.baselines)} "
+                 f"baseline{'' if len(self.baselines) == 1 else 's'}{trouble}; wall {wall:.1f}s; "
+                 f"out {self.out}")
+
+    def write_result(self, wall, code, left):
+        mutants = self.plan.mutants
+        result = {
+            "plan": self.plan.path, "repo": self.plan.repo, "ref": self.plan.ref,
+            "commit": self.commit, "cwd": self.plan.cwd, "jobs": self.jobs,
+            "timeout": self.timeout, "wall_seconds": round(wall, 3), "exit": code,
+            "interrupted": self.interrupted, "failures": self.failures,
+            "clones_left": [c.path for c in left],
+            "counts": {v: n for v, n in self.counts().items() if n},
+            "met": sum(m.met for m in mutants), "total": len(mutants),
+            "baselines": [{
+                "name": b.name, "suites": b.suites, "command": b.command, "verdict": b.verdict,
+                "detail": b.detail, "exit": b.code, "seconds": round(b.seconds, 3),
+                "log": b.log if os.path.exists(b.log) else None,
+                "mutants": [m.id for m in b.mutants]} for b in self.baselines],
+            "mutants": [{
+                "id": m.id, "file": m.file, "verdict": m.verdict, "detail": m.detail,
+                "seconds": round(m.seconds, 3), "suite": m.suite, "test": m.command,
+                "witness": m.witness, "expect": m.expect, "met": m.met, "log": m.log}
+                for m in mutants],
+            "clones": [{"name": c.name, "path": c.path, "retired": c.retired or None,
+                        "removed": c.removed, "note": c.note or None} for c in self.clones],
+        }
+        path = os.path.join(self.out, "result.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=1, ensure_ascii=False)
+            f.write("\n")
+        os.replace(path + ".tmp", path)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        prog="mutrun", description="Run a plan of hand-written mutants, each in a clean clone of a git tree.",
+        epilog="Exit 0: every mutant met its expectation; 1: one did not; 2: the plan or the "
+               "command line cannot be used, nothing made; 3: mutrun failed in itself or left a "
+               "clone behind (see stderr and result.json); 130: interrupted.")
+    parser.add_argument("--jobs", type=int, default=4, help="clones that run at once (default 4)")
+    parser.add_argument("--timeout", type=float, default=300.0,
+                        help="seconds for one test or gate (default 300); setup gets at least 600")
+    parser.add_argument("--out", help="a new or empty directory for the logs, result.json and the "
+                                      "clones (default: a new directory in TMPDIR)")
+    parser.add_argument("--keep", action="store_true", help="leave the clones in place at the end")
+    parser.add_argument("plan", help="the plan, a TOML file")
+    args = parser.parse_args(argv)
+    try:
+        if args.jobs < 1:
+            raise PlanError("--jobs must be 1 or more")
+        if not (math.isfinite(args.timeout) and args.timeout > 0):
+            raise PlanError("--timeout must be a number of seconds above 0")
+        plan = load_plan(args.plan)
+        commit = open_repo(plan)
+        out = out_dir(args.out, plan.repo) if args.out else None
+    except PlanError as e:
+        print(f"mutrun: {e}", file=sys.stderr)
+        return 2
+    for s in SIGNALS:
+        signal.signal(s, interrupt)
+    if out is None:
+        out = tempfile.mkdtemp(prefix="mutrun-")
+        try:
+            out_dir(out, plan.repo)
+        except PlanError as e:
+            os.rmdir(out)
+            print(f"mutrun: {e} (TMPDIR)", file=sys.stderr)
+            return 2
+    os.makedirs(out, exist_ok=True)
+    out = os.path.realpath(out)
+    return Run(plan, commit, out, args.jobs, args.timeout, args.keep).go()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
