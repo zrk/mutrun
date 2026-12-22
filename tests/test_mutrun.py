@@ -542,6 +542,15 @@ class Plans(Case):
                                  (2, "", f"mutrun: {message}\n"))
 
 
+class CommandLine(unittest.TestCase):
+    def test_help_names_the_trap_of_an_editable_install(self):
+        r = run(MUTRUN, "-h")
+        shown = " ".join(r.stdout.split())
+        for words in ("editable install", ".venv", "falsely survives", ".pth", "surely deadly mutation first"):
+            self.assertIn(words, shown)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class Isolation(Case):
     PROBE = (
         "import json, os, sys, time\n"

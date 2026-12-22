@@ -858,12 +858,21 @@ class Run:
         os.replace(path + ".tmp", path)
 
 
+EPILOG = (
+    "Exit 0: every mutant met its expectation; 1: one did not; 2: the plan or the command line "
+    "cannot be used, nothing made; 3: mutrun failed in itself or left a clone behind (see stderr "
+    "and result.json); 130: interrupted. "
+    "The trap of an editable install: a test that starts the package through a .venv of the "
+    "working tree imports the working tree, not the clone, and the mutant falsely survives. Let "
+    "`setup` make a temporary venv in the clone, with a .pth file that puts the clone first (the "
+    "README has the lines), and put a surely deadly mutation first in the plan: when that one "
+    "survives, the tests do not run the clone.")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         prog="mutrun", description="Run a plan of hand-written mutants, each in a clean clone of a git tree.",
-        epilog="Exit 0: every mutant met its expectation; 1: one did not; 2: the plan or the "
-               "command line cannot be used, nothing made; 3: mutrun failed in itself or left a "
-               "clone behind (see stderr and result.json); 130: interrupted.")
+        epilog=EPILOG)
     parser.add_argument("--jobs", type=int, default=4, help="clones that run at once (default 4)")
     parser.add_argument("--timeout", type=float, default=300.0,
                         help="seconds for one test or gate (default 300); setup gets at least 600")

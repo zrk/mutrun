@@ -190,7 +190,8 @@ mutrun then rightly says `ACCIDENTAL`.
 What else makes a verdict lie, beyond the reach of mutrun:
 
 - The test has to run the files of the clone. A suite that runs an installed copy, or a copy
-  that an environment variable points at, never sees the mutant: every mutant survives.
+  that an environment variable points at, never sees the mutant: every mutant survives. The
+  usual case is an editable install, see below.
 - The exit status has to carry the failure. `pytest … | tee log`, `a; b` or a script without
   `set -e` can exit 0 after a red test: the kill reads as `survived`, and the baseline cannot
   tell.
@@ -199,6 +200,36 @@ What else makes a verdict lie, beyond the reach of mutrun:
   and where `__pycache__` is not ignored the clone is taken out of use after its first mutant.
   A gate that compiles in memory leaves nothing:
   `python3 -c "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')" {file}`.
+
+### The trap of an editable install
+
+A test that starts the package through a `.venv` of the working tree, where the package is
+installed with `pip install -e` or by `uv sync`, imports the working tree and not the clone:
+the mutant is never run, and it falsely survives. Two things help.
+
+Put a surely deadly mutation first in the plan, such as a `raise` in place of the first line
+of a function that every test calls, for each suite. When it survives, the tests do not run
+the clone, and no other `survived` of that suite means anything.
+
+Let `setup` make a temporary venv in the clone, whose `.pth` file puts the clone first and the
+packages of the real venv after it. Python does not read the `.pth` files of a directory that a
+`.pth` file names, so the editable install of the real venv stays out:
+
+```toml
+setup = '''
+main=/abs/path/to/repo/.venv/bin/python
+site='import site; print(site.getsitepackages()[0])'
+"$main" -m venv --without-pip .venv && echo '*' > .venv/.gitignore &&
+{ echo "$PWD/src"; "$main" -c "$site"; } > "$(.venv/bin/python -c "$site")/clone.pth"
+'''
+
+[suite.demo]
+run = ".venv/bin/python -m pytest -q tests"    # the python of the clone, by a relative path
+```
+
+`$PWD/src` is the directory that holds the package, `$PWD` where there is no `src`. Start tools
+as `.venv/bin/python -m NAME`: the scripts in the `bin` of the real venv start its python, and
+so the trap is back. The venv goes with the clone.
 
 ## Output
 
