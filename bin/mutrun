@@ -728,8 +728,8 @@ class Run:
         STOP.set()
         with RUNNING_LOCK:
             procs = list(RUNNING)
-        for p in procs:
-            end_group(p)
+        for p in procs:   # at once: each may take GRACE seconds
+            self.start(end_group, p)
         self.wait(self.threads)
 
     def why_unrun(self, m):

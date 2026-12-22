@@ -719,12 +719,12 @@ class Isolation(Case):
 class WaysOut(Case):
     """Every way out the process can catch removes the clones and writes result.json."""
 
-    def start(self, mutants, out, env=ENV, suites=None, **pipes):
+    def start(self, mutants, out, env=ENV, suites=None, jobs=1, **pipes):
         path = os.path.join(self.tmp, "plan.toml")
         with open(path, "w", encoding="utf-8") as f:
             f.write(toml_plan(self.repo, mutants, suites=suites))
-        return subprocess.Popen([MUTRUN, "--jobs", "1", "--timeout", "60", "--out", out, path], env=env,
-                                text=True, **({"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} | pipes))
+        return subprocess.Popen([MUTRUN, "--jobs", str(jobs), "--timeout", "60", "--out", out, path],
+                                env=env, text=True, **({"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} | pipes))
 
     def wait_for(self, proc, marker, what):
         deadline = time.monotonic() + 30
@@ -804,14 +804,16 @@ class WaysOut(Case):
         self.assertEqual([(m["verdict"], m["detail"]) for m in result["mutants"]],
                          [("not-run", "interrupted")])
 
-    def test_an_interrupt_ends_a_test_deaf_to_term(self):
-        marker = os.path.join(self.tmp, "running")
-        deaf = f"trap '' TERM; : > {Q(marker)}; sleep 15"
-        proc = self.start([mutant("M1", KILL_PY, test=deaf)], self.out)
-        self.wait_for(proc, marker, "the baseline never ran")
+    def test_an_interrupt_ends_tests_deaf_to_term(self):
+        # Four at once, each with the two seconds from TERM to KILL: together, not in turn.
+        markers = [os.path.join(self.tmp, f"running-{k}") for k in range(4)]
+        proc = self.start([mutant(f"M{k}", KILL_PY, test=f"trap '' TERM; : > {Q(marker)}; sleep 15")
+                           for k, marker in enumerate(markers)], self.out, jobs=4)
+        for marker in markers:
+            self.wait_for(proc, marker, "a baseline never ran")
         started = time.monotonic()
         stdout, stderr = self.end(proc, signal.SIGINT)
-        self.assertLess(time.monotonic() - started, 8)
+        self.assertLess(time.monotonic() - started, 7)
         self.assertEqual(proc.returncode, 130, stdout + stderr)
         self.assertEqual(worktrees(self.repo), [self.repo], "a clone was left: " + stderr)
 
