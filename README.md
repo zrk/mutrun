@@ -57,6 +57,7 @@ check = { ".sh" = ["sh -n {file}", "dash -n {file}"], ".py" = ["python3 -m py_co
 
 [suite.start_line]                      # a focused set of tests, chosen for a group of mutants
 run = "uv run pytest -q -x tests/test_start_sh.py -k 'start or front'"
+green = "7 passed"                      # text the baseline has to print, or it is not green; optional
 
 [[mutant]]
 id = "M1"
@@ -74,7 +75,10 @@ expect = "killed"                       # default; "survived" when the reviewer 
   file without one). `{file}` becomes the absolute path of the mutated file, quoted for the
   shell. A gate has to pass on the clean file too, or every mutant of that suffix is `invalid`.
 - `[suite.NAME]` with `run`: a set of tests that several mutants share. The mutants still go
-  one at a time, each in a run of its own; they share the command, never the edit.
+  one at a time, each in a run of its own; they share the command, never the edit. `green` is
+  a text that the clean run has to print, for a runner whose empty run mutrun does not know
+  (see "What happens"), or to hold the number of tests. An inline `test` has no `green`: make
+  it a suite.
 - `[[mutant]]`: `id` (letters, digits, `.`, `_`, `-`; it names the log, so `M1` and `m1` are
   one id), `file` (relative to the tree, no `..`), `old` (not empty), `new` (may be empty), one
   of `suite` and `test`, `witness` and `expect` as above.
@@ -100,7 +104,13 @@ expect = "killed"                       # default; "survived" when the reviewer 
    `git status --porcelain --untracked-files=all`, so that every untracked file shows, whatever
    `status.showUntrackedFiles` says.
 2. The baselines: every distinct test command, once on the clean tree, the clones sharing the
-   work. A suite that ten mutants use runs once; so does a `test` that two mutants share.
+   work. A suite that ten mutants use runs once; so does a `test` that two mutants share. A
+   filter that matches no test can exit 0, and every mutant would then survive; so a baseline
+   in which unittest, pytest or vitest says that it ran no test, all of them skipped or left
+   out, is red (`no test ran`), and so is one without the `green` text of its suite. When a
+   command calls several of them, one that ran a test is enough. unittest does not count a
+   class that `setUpClass` skipped among the tests it ran, only among the skipped ones, and
+   with `-q` nothing else tells: where the skipped are as many as the run ones, leave `-q` out.
 3. The mutants, the clones sharing the work, each mutant on its own:
    1. `old` has to start exactly once in `file`, overlaps counted, and `file` has to be a
       tracked plain file inside the tree, no symlink; otherwise `not-applicable`.
@@ -164,7 +174,7 @@ second the cache was written, would run the code from before it. The tests repro
 | `invalid` | a gate failed, the test was not run | never |
 | `not-applicable` | `old` is not there exactly once (the count is given), or the file is not a tracked plain file | never |
 | `timeout` | the test ran longer than `--timeout` | never |
-| `broken-baseline` | the test command is red or times out on the clean tree, so its mutants are not run | never |
+| `broken-baseline` | on the clean tree the test command is red, times out, runs no test or lacks its `green` text, so its mutants are not run | never |
 | `not-run` | no clean clone was left, or the run was interrupted | never |
 
 The witness is looked for in what the test printed, not in the header of the log nor in what
@@ -194,7 +204,8 @@ What else makes a verdict lie, beyond the reach of mutrun:
 
 - stdout, a line per baseline as it ends, with its seconds, so that a set too slow to be
   focused shows: `baseline suite start_line: green 4.1s, 2 mutants`, and for an inline test
-  `baseline test-1: RED (exit 1) 0.3s, 1 mutant: <command>`.
+  `baseline test-1: RED (exit 1) 0.3s, 1 mutant: <command>`. The other reasons in the brackets
+  are `no test ran` and `green text not found`.
 - stdout, a line per mutant as it ends: `M1 killed 3.2s suite start_line`,
   `M7 SURVIVED 1.0s test: <command>`. The verdict is in capitals when the expectation was not
   met; the reason follows in brackets, `M9 ACCIDENTAL (witness not found) …`.
@@ -312,8 +323,8 @@ python3 -B tests/test_mutrun.py Verdicts.test_killed
 MUTRUN_UNDER_TEST=/path/to/mutrun python3 -B tests/test_mutrun.py    # another copy
 ```
 
-They cover every verdict, the exit codes, suites and their baselines, plans that cannot be
-read, two jobs at once, the source repo left untouched, the clones removed or kept, a dirty
+They cover every verdict, the exit codes, suites and their baselines, a baseline that ran no
+test, plans that cannot be read, two jobs at once, the source repo left untouched, the clones removed or kept, a dirty
 clone, a failed setup, the git of the caller and stale bytecode; and the ways out: `INT`,
 `TERM` and `HUP`, a test deaf to `TERM`, a signal while a clone is made, a reader that goes
 away and an exception in mutrun. After every test, no clone is left that the test did not mean to leave.

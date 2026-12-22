@@ -40,7 +40,14 @@ MUTANT_KEYS = {"id", "file", "old", "new", "test", "suite", "witness", "expect"}
 EXPECTS = ("killed", "survived")
 VERDICTS = ("killed", "survived", "accidental", "invalid", "not-applicable", "timeout",
             "broken-baseline", "not-run")
-GRACE = 2.0           # seconds from TERM to KILL for what is left of a process group
+# The line in which unittest, pytest and vitest, in this order, count the tests of a run.
+SUMMARY = re.compile(r"^Ran (?P<ran>\d+) tests? in .*\n\s*(?:.*\bskipped=(?P<skipped>\d+))?"
+                     r"|^(?:=+ )?(?:no tests ran|\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed"
+                     r"|warnings?|errors?)(?:, \d+ [a-z ]+)*) in \d+\.\d+s"
+                     r"|^ *Tests  (?:no tests|\d+ .*\(\d+\))$|^No test files found", re.M)
+UNITTEST_MARK = re.compile(r"^[.sx]*[.x][.sx]*\n-{70}$|\.\.\. (?:ok|expected failure)$", re.M)
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+GRACE = 2.0        # seconds from TERM to KILL for what is left of a process group
 SETUP_FLOOR = 600.0   # seconds: setup gets the timeout of a test or this, the longer of the two
 # Variables that point git at another repository, index or work tree. Git in a clone, the calls
 # of mutrun and those of a test alike, has to see that clone and nothing else.
@@ -170,18 +177,20 @@ def plan_suites(data):
     suites = data.get("suite", {})
     if not isinstance(suites, dict):
         raise PlanError("plan: `suite` must be tables, [suite.NAME] with `run`")
-    runs = {}
+    runs, greens = {}, {}
     for name, table in suites.items():
         where = f"suite {name}"
         if not NAME.match(name):
             raise PlanError(f"{where}: a name has letters, digits, '.', '_' and '-' only")
         if not isinstance(table, dict):
             raise PlanError(f"{where}: must be a table with `run`")
-        extra = sorted(set(table) - {"run"})
+        extra = sorted(set(table) - {"run", "green"})
         if extra:
             raise PlanError(f"{where}: unknown key(s): {', '.join(extra)}")
         runs[name] = text(table, "run", where)
-    return runs
+        if "green" in table:
+            greens[name] = text(table, "green", where)
+    return runs, greens
 
 
 def plan_mutant(i, m, runs, seen):
@@ -252,7 +261,7 @@ def load_plan(path):
     plan.setup = text(data, "setup", "plan", required=False)
 
     plan.gates = plan_gates(data)
-    runs = plan_suites(data)
+    runs, plan.greens = plan_suites(data)
 
     raw = data.get("mutant")
     if not isinstance(raw, list) or not raw:
@@ -379,6 +388,23 @@ def read_bytes(path):
 def write_bytes(path, data):
     with open(path, "wb") as f:   # in place: the inode and the mode stay
         f.write(data)
+
+
+def no_test_ran(printed):
+    """Whether unittest, pytest or vitest says in PRINTED that it ran no test, and none of them
+    says that it ran one. False for the output of any other runner."""
+    printed = COLOUR.sub("", printed)
+    summaries = list(SUMMARY.finditer(printed))
+    return bool(summaries) and not any(ran_a_test(s, printed) for s in summaries)
+
+
+def ran_a_test(summary, printed):
+    if summary["ran"] is None:   # pytest or vitest: a count of each outcome
+        return re.search("pass|fail|error", summary[0]) is not None
+    if int(summary["ran"]) > int(summary["skipped"] or 0):
+        return True
+    # A class that setUpClass skips is in `skipped` and not in `ran`: only the marks can tell.
+    return UNITTEST_MARK.search(printed) is not None
 
 
 class Run:
@@ -526,21 +552,31 @@ class Run:
                 return
         self.check_clean(clone, "setup" if self.plan.setup else "the clone was made")
 
+    def judge_baseline(self, b, printed):
+        """Green takes more than exit 0: a filter that matches no test exits 0 as well, and every
+        mutant would then survive."""
+        missing = [s for s in b.suites if self.plan.greens.get(s, "") not in printed]
+        if b.code is None:
+            b.verdict, b.detail = "timeout", f"after {self.timeout:g}s"
+            return
+        faults = [f"exit {b.code}"] if b.code else []
+        if no_test_ran(printed):
+            faults.append("no test ran")
+        elif missing:
+            faults.append("green text not found")
+        b.verdict, b.detail = "red" if faults else "green", ", ".join(faults)
+
     def run_baseline(self, clone, b):
         os.makedirs(os.path.dirname(b.log), exist_ok=True)
         with open(b.log, "a", encoding="utf-8") as log:
             log.write(f"# mutrun baseline {b.name} in {clone.name}, unmutated\n# test: {b.command}\n")
-            code, b.seconds = run_command(b.command, os.path.join(clone.path, self.plan.cwd), log,
-                                          self.timeout)
+            log.flush()
+            begin = os.path.getsize(b.log)
+            b.code, b.seconds = run_command(b.command, os.path.join(clone.path, self.plan.cwd), log,
+                                            self.timeout)
         if STOP.is_set():
             return
-        b.code = code
-        if code == 0:
-            b.verdict = "green"
-        elif code is None:
-            b.verdict, b.detail = "timeout", f"after {self.timeout:g}s"
-        else:
-            b.verdict, b.detail = "red", f"exit {code}"
+        self.judge_baseline(b, read_bytes(b.log)[begin:].decode("utf-8", "replace"))
         n = len(b.mutants)
         state = "green" if b.verdict == "green" else f"{b.verdict.upper()} ({b.detail})"
         what = "suite " + ", ".join(b.suites) if b.suites else b.name

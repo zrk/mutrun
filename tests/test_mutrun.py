@@ -105,7 +105,15 @@ def worktrees(repo):
             if line.startswith("worktree ")]
 
 
-def toml_plan(repo, mutants, suites=None, check=None, setup=None):
+def load_mutrun():
+    """mutrun as a module of this process."""
+    loader = importlib.machinery.SourceFileLoader("mutrun_under_test", MUTRUN)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def toml_plan(repo, mutants, suites=None, check=None, setup=None, green=None):
     q = json.dumps   # a JSON string is a TOML basic string
     lines = [f"repo = {q(repo)}", 'ref = "HEAD"']
     if setup:
@@ -115,6 +123,8 @@ def toml_plan(repo, mutants, suites=None, check=None, setup=None):
                                              for k, v in check.items()) + " }")
     for name, command in (suites or {}).items():
         lines += ["", f"[suite.{name}]", f"run = {q(command)}"]
+        if name in (green or {}):
+            lines.append(f"green = {q(green[name])}")
     for m in mutants:
         lines += ["", "[[mutant]]"] + [f"{k} = {q(v)}" for k, v in m.items()]
     return "\n".join(lines) + "\n"
@@ -333,6 +343,68 @@ class Verdicts(Case):
         self.assertEqual(r.returncode, 1)
 
 
+class Baselines(Case):
+    def test_a_baseline_that_ran_no_test_is_not_green(self):
+        # Each filter takes no test. The mutants are expected to survive, so a baseline taken for
+        # green would make every one of them meet its expectation.
+        suites = {"unittest": f"{Q(PY)} -m unittest -q -k nosuch test_calc",
+                  "vitest": "echo ' Test Files  1 skipped (1)'; echo '      Tests  14 skipped (14)'",
+                  "pytest": "echo '==== no tests ran in 0.01s ===='; exit 5"}
+        r, result = self.mutrun([mutant(name, SURVIVE_SH, suite=name, expect="survived") for name in suites],
+                                suites=suites)
+        for b, m in zip(result["baselines"], result["mutants"]):
+            with self.subTest(b["name"]):
+                self.assertEqual((b["verdict"], m["verdict"]), ("red", "broken-baseline"))
+                self.assertRegex(r.stdout, rf"(?m)^baseline suite {b['name']}: RED \((exit 5, )?no test ran\) ")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_no_test_ran_as_each_runner_says_it(self):
+        line = "-" * 70
+        cases = {
+            "unittest, none found": (f"\n{line}\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n", True),
+            "unittest, a class skipped": (f"s\n{line}\nRan 0 tests in 0.000s\n\nOK (skipped=1)\n", True),
+            "unittest, all skipped": (f"ss\n{line}\nRan 2 tests in 0.001s\n\nOK (skipped=2)\n", True),
+            "unittest, some skipped": (f".s\n{line}\nRan 2 tests in 0.001s\n\nOK (skipped=1)\n", False),
+            "unittest, one ran beside a skipped class": (
+                f"s.\n{line}\nRan 1 test in 0.001s\n\nOK (skipped=1)\n", False),
+            "the same with -v": (
+                f"setUpClass (t.B) ... skipped 'n'\ntest_c (t.C.test_c) ... ok\n\n{line}\n"
+                "Ran 1 test in 0.001s\n\nOK (skipped=1)\n", False),
+            "pytest -k": ("===== 3 deselected in 0.01s =====\n", True),
+            "pytest -q, all skipped": ("ss [100%]\n1 skipped, 2 deselected in 0.02s\n", True),
+            "pytest in colour": ("\x1b[33m== \x1b[33m\x1b[1m1 skipped\x1b[0m\x1b[33m in 0.02s\x1b[0m ==\n", True),
+            "pytest, some skipped": ("== 1 passed, 3 skipped, 1 warning in 61.20s (0:01:01) ==\n", False),
+            "pytest, an expected failure": ("1 xfailed in 0.02s\n", False),
+            "pytest, a broken import": ("== 1 error in 0.10s ==\n", False),
+            "vitest in colour": (
+                "\x1b[2m      Tests \x1b[22m \x1b[33m2 skipped\x1b[39m\x1b[90m (2)\x1b[39m\n", True),
+            "vitest, no file": ("\nNo test files found, exiting with code 0\n", True),
+            "vitest, some skipped": ("      Tests  1 passed | 13 skipped (14)\n", False),
+            "one run without a test, one with": ("no tests ran in 0.01s\n      Tests  2 passed (2)\n", False),
+            "a runner that is not known": ("120 modules transformed in 3.10s\nok\n", False),
+            "nothing printed": ("", False),
+        }
+        no_test_ran = load_mutrun().no_test_ran
+        for name, (printed, expected) in cases.items():
+            with self.subTest(name):
+                self.assertIs(no_test_ran(printed), expected)
+
+    def test_a_baseline_without_its_green_text_is_not_green(self):
+        # The text stands in the command, so in the header of the log: only the output counts.
+        r, result = self.mutrun(
+            [mutant("M1", SURVIVE_SH, suite="without", expect="survived"),
+             mutant("M2", SURVIVE_SH, suite="with", expect="survived"),
+             mutant("M3", SURVIVE_SH, suite="twin", expect="survived")],
+            suites={"without": f"{SH_TEST}  # 1 passed", "with": SH_TEST, "twin": SH_TEST},
+            green={"without": "1 passed", "with": "ok"})
+        self.assertEqual([(b["suites"], b["verdict"], b["detail"]) for b in result["baselines"]],
+                         [(["without"], "red", "green text not found"), (["with", "twin"], "green", "")])
+        self.assertEqual([m["verdict"] for m in result["mutants"]],
+                         ["broken-baseline", "survived", "survived"])
+        self.assertIn("baseline suite without: RED (green text not found) ", r.stdout)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+
 class Suites(Case):
     def test_a_suite_shared_by_two_mutants_has_one_baseline(self):
         command = self.counted("runs", PY_TEST)
@@ -434,6 +506,8 @@ class Plans(Case):
                                        "suite calc: must be a table with `run`"),
             "suite with an unknown key": (top + '[suite.calc]\nrun = "true"\nnope = 1\n',
                                           "suite calc: unknown key(s): nope"),
+            "suite with an empty green": (top + '[suite.calc]\nrun = "true"\ngreen = ""\n',
+                                          "suite calc: `green` is empty"),
             "mutant that is a string": (top + 'mutant = "x"\n', "plan: no [[mutant]]"),
             "an empty list of mutants": (top + "mutant = []\n", "plan: no [[mutant]]"),
             "mutant that is no table": (top + 'mutant = ["x"]\n', "mutant #1: must be a table"),
@@ -763,9 +837,7 @@ class WaysOut(Case):
     def in_process(self, patch):
         """main() of mutrun in this process, with PATCH(module) applied first: the code it
         returns, or "raised" when an exception got out of it."""
-        loader = importlib.machinery.SourceFileLoader("mutrun_under_test", MUTRUN)
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(module)
+        module = load_mutrun()
         module.ENV = {k: v for k, v in ENV.items() if k not in module.GIT_REDIRECTS}
         patch(module)
         path = os.path.join(self.tmp, "plan.toml")
