@@ -703,6 +703,17 @@ class WaysOut(Case):
         self.assertEqual([(m["verdict"], m["detail"]) for m in result["mutants"]],
                          [("not-run", "interrupted")])
 
+    def test_an_interrupt_ends_a_test_deaf_to_term(self):
+        marker = os.path.join(self.tmp, "running")
+        deaf = f"trap '' TERM; : > {Q(marker)}; sleep 15"
+        proc = self.start([mutant("M1", KILL_PY, test=deaf)], self.out)
+        self.wait_for(proc, marker, "the baseline never ran")
+        started = time.monotonic()
+        stdout, stderr = self.end(proc, signal.SIGINT)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(proc.returncode, 130, stdout + stderr)
+        self.assertEqual(worktrees(self.repo), [self.repo], "a clone was left: " + stderr)
+
     def test_a_reader_that_goes_away(self):
         # `mutrun … | head -1`: the reader closes the pipe after the first line, and M1 waits
         # until it has. The run goes on to the end with no line more and no traceback.

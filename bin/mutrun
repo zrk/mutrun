@@ -697,10 +697,7 @@ class Run:
         with RUNNING_LOCK:
             procs = list(RUNNING)
         for p in procs:
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
+            end_group(p)
         self.wait(self.threads)
 
     def why_unrun(self, m):

@@ -122,8 +122,8 @@ mutrun's own git runs with `core.hooksPath=/dev/null`, so no hook of the repo ru
 
 ## Ways out
 
-The running tests are ended, the clones removed and `result.json` written on every way out
-that the process can catch:
+The running tests are ended (`TERM`, two seconds later `KILL`), the clones removed and
+`result.json` written on every way out that the process can catch:
 
 - the end of the run;
 - Ctrl-C, `TERM` or `HUP` (exit 130; what had not run is `not-run (interrupted)`); a signal
@@ -295,9 +295,9 @@ the plan.
 - After a test that ended by itself, its process group is signalled by the pid of its leader,
   who has been reaped. A pid taken again at once by the leader of another clone's test would get
   that `TERM`; it needs the pid space to wrap within microseconds.
-- `KILL` two seconds after `TERM` is never exercised by the tests; neither are a signal during
-  the setup, a baseline or a gate, a second signal, a `file` that cannot be read, lies
-  outside the tree or is no file, `cwd` other than `.` and `ref` other than `HEAD`.
+- The tests never exercise a signal during the setup or a gate, a second signal, a `file` that
+  cannot be read, lies outside the tree or is no file, `cwd` other than `.` and `ref` other
+  than `HEAD`.
 - A signal in the instant between the start and the first step, or a second one in the instant
   before the cleanup ignores them, ends mutrun with 130 and nothing more than an empty `DIR`,
   or with the cleanup not done.
@@ -314,8 +314,8 @@ MUTRUN_UNDER_TEST=/path/to/mutrun python3 -B tests/test_mutrun.py    # another c
 They cover every verdict, the exit codes, suites and their baselines, plans that cannot be
 read, two jobs at once, the source repo left untouched, the clones removed or kept, a dirty
 clone, a failed setup, the git of the caller and stale bytecode; and the ways out: `INT`,
-`TERM` and `HUP`, a signal while a clone is made, a reader that goes away and an exception in
-mutrun. After every test, no clone is left that the test did not mean to leave.
+`TERM` and `HUP`, a test deaf to `TERM`, a signal while a clone is made, a reader that goes
+away and an exception in mutrun. After every test, no clone is left that the test did not mean to leave.
 
 The tests make their git repositories in `TMPDIR`, with `GIT_CONFIG_GLOBAL=/dev/null` and
 `GIT_CONFIG_NOSYSTEM=1`, and remove them; no test runs `mutrun` against a real project.
