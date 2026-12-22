@@ -714,6 +714,22 @@ class WaysOut(Case):
         self.assertEqual(proc.returncode, 130, stdout + stderr)
         self.assertEqual(worktrees(self.repo), [self.repo], "a clone was left: " + stderr)
 
+    def test_a_failure_before_the_first_step_is_not_a_verdict(self):
+        file = os.path.join(self.tmp, "file")
+        plan = os.path.join(self.tmp, "plan.toml")
+        open(file, "w").close()
+        with open(plan, "w", encoding="utf-8") as f:
+            f.write(toml_plan(self.repo, [mutant("M1", KILL_PY, test=PY_TEST)]))
+        no_git = dict(ENV, PATH=os.path.join(self.tmp, "nowhere"))
+        cases = {"an --out that cannot be made": (os.path.join(file, "out"), ENV, file),
+                 "no git on the PATH": (self.out, no_git, "'git'")}
+        for name, (out, env, named) in cases.items():
+            with self.subTest(name):
+                r = subprocess.run([PY, MUTRUN, "--out", out, plan], env=env, capture_output=True,
+                                   text=True, timeout=60)
+                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertIn(named, r.stderr)
+
     def test_a_reader_that_goes_away(self):
         # `mutrun … | head -1`: the reader closes the pipe after the first line, and M1 waits
         # until it has. The run goes on to the end with no line more and no traceback.

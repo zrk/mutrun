@@ -132,7 +132,8 @@ The running tests are ended (`TERM`, two seconds later `KILL`), the clones remov
   signals are ignored, so that a second one cannot cut it short;
 - an exception inside mutrun, in the main thread or in the thread of a clone (exit 3; the
   traceback is in `result.json` under `failures`); a clone whose thread failed is not used
-  again;
+  again. One before the first step, such as an `--out` that cannot be made or no `git` on the
+  `PATH`, exits 3 too, with the traceback on stderr alone: there is no `result.json` yet;
 - a reader that goes away, as in `mutrun plan.toml | head -3`: the lines stop, the run goes on
   to the end, and the exit is that of the verdicts.
 

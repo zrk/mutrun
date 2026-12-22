@@ -867,3 +867,6 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt:
         sys.exit(130)
+    except Exception:   # before the first step; Python's own 1 would read as a verdict
+        traceback.print_exc()
+        sys.exit(3)
