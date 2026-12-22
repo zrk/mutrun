@@ -142,14 +142,14 @@ expect = "killed"                       # default; "survived" when the reviewer 
 2. The baselines: every distinct test command, once on the clean tree, the clones sharing the
    work. A suite that ten mutants use runs once; so does a `test` that two mutants share. A
    filter that matches no test can exit 0, and every mutant would then survive; so a baseline
-   in which unittest (`Ran 0 tests`), pytest or vitest (none, or all of them skipped or left
-   out) says that it ran no test is red (`no test ran`), and so is one without the `green` text
-   of its suite. When a command calls several of them, one that ran a test is enough.
-   unittest counts a skipped test among those it ran, and prints the same for a test that ran
-   and skipped one of its subtests; so a unittest run whose tests were all skipped is green.
-   `green = "OK\n"` makes it red, for a suite that skips nothing: with a skip the line is
-   `OK (skipped=1)`. pytest before 9 reports a `unittest` test that skipped a subtest as
-   skipped, so a run of nothing else is red there.
+   in which unittest (`Ran 0 tests`), pytest (`no tests ran`, or nothing but `3 deselected`) or
+   vitest (none, or all of them skipped or left out) says that it ran no test is red (`no test
+   ran`), and so is one without the `green` text of its suite. When a command calls several of
+   them, one that ran a test is enough.
+   A unittest or pytest run whose tests were all skipped is green, and the plan key
+   `green = "…"` is the way to demand more: a test that ran and skipped one of its subtests can
+   read the same there. `green = " passed"` asks pytest for a test that passed, `green = "OK\n"`
+   asks unittest for a run without a skip: with one the line is `OK (skipped=1)`.
 3. The mutants, the clones sharing the work, each mutant on its own:
    1. `old` has to start exactly once in `file`, overlaps counted, and `file` has to be a
       tracked plain file inside the tree, no symlink; otherwise `not-applicable`.

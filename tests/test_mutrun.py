@@ -377,8 +377,10 @@ class Baselines(Case):
                 f"setUpClass (t.B) ... skipped 'n'\ntest_c (t.C.test_c) ... ok\n\n{line}\n"
                 "Ran 1 test in 0.001s\n\nOK (skipped=1)\n", False),
             "pytest -k": ("===== 3 deselected in 0.01s =====\n", True),
-            "pytest -q, all skipped": ("ss [100%]\n1 skipped, 2 deselected in 0.02s\n", True),
-            "pytest in colour": ("\x1b[33m== \x1b[33m\x1b[1m1 skipped\x1b[0m\x1b[33m in 0.02s\x1b[0m ==\n", True),
+            # pytest 8 says no more than this of a TestCase that ran and skipped one of its subtests.
+            "pytest -q, all skipped": ("s [100%]\n1 skipped, 2 deselected in 0.02s\n", False),
+            "pytest in colour": (
+                "\x1b[33m== \x1b[33m\x1b[1m3 deselected\x1b[0m\x1b[33m in 0.02s\x1b[0m ==\n", True),
             "pytest, some skipped": ("== 1 passed, 3 skipped, 1 warning in 61.20s (0:01:01) ==\n", False),
             "pytest, an expected failure": ("1 xfailed in 0.02s\n", False),
             "pytest, a broken import": ("== 1 error in 0.10s ==\n", False),

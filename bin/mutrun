@@ -46,9 +46,10 @@ SUMMARY = re.compile(r"^Ran \d+ tests? in "
                      r"|^(?:=+ )?(?:no tests ran|\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed"
                      r"|warnings?|errors?)(?:, \d+ [a-z ]+)*) in \d+\.\d+s"
                      r"|^ *Tests  (?:no tests|\d+ .*\(\d+\))$|^No test files found", re.M)
-# What such a line says when a test ran. unittest prints the same for a skipped test and for one
-# that ran and skipped a subtest, so what it counts as run has run.
-RAN_A_TEST = re.compile("^Ran [1-9]|pass|fail|error")
+# What such a line says when a test ran. unittest, and pytest before 9, print the same for a
+# skipped test and for one that ran and skipped a subtest, so a test they skipped counts as run.
+# vitest calls every test skipped that its filter left out; its line has no " in ".
+RAN_A_TEST = re.compile("^Ran [1-9]|pass|fail|error|skipped.* in ")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 GRACE = 2.0        # seconds from TERM to KILL for what is left of a process group
 SETUP_FLOOR = 600.0   # seconds: setup gets the timeout of a test or this, the longer of the two
