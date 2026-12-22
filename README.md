@@ -142,10 +142,10 @@ expect = "killed"                       # default; "survived" when the reviewer 
 2. The baselines: every distinct test command, once on the clean tree, the clones sharing the
    work. A suite that ten mutants use runs once; so does a `test` that two mutants share. A
    filter that matches no test can exit 0, and every mutant would then survive; so a baseline
-   in which unittest (`Ran 0 tests`), pytest (`no tests ran`, or nothing but `3 deselected`) or
-   vitest (none, or all of them skipped or left out) says that it ran no test is red (`no test
-   ran`), and so is one without the `green` text of its suite. When a command calls several of
-   them, one that ran a test is enough.
+   in which unittest (`Ran 0 tests`), pytest (`no tests ran`, nothing but `3 deselected`, or a
+   mere `3 tests collected`) or vitest (none, or all of them skipped or left out) says that it
+   ran no test is red (`no test ran`), and so is one without the `green` text of its suite. When
+   a command calls several of them, one that ran a test is enough.
    A unittest or pytest run whose tests were all skipped is green, and the plan key
    `green = "…"` is the way to demand more: a test that ran and skipped one of its subtests can
    read the same there. `green = " passed"` asks pytest for a test that passed, `green = "OK\n"`

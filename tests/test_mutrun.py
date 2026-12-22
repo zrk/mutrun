@@ -381,6 +381,10 @@ class Baselines(Case):
             "pytest -q, all skipped": ("s [100%]\n1 skipped, 2 deselected in 0.02s\n", False),
             "pytest in colour": (
                 "\x1b[33m== \x1b[33m\x1b[1m3 deselected\x1b[0m\x1b[33m in 0.02s\x1b[0m ==\n", True),
+            "pytest --collect-only": ("===== 3 tests collected in 0.01s =====\n", True),
+            "pytest --collect-only -q": ("t.py::test_a\n\n1 test collected in 0.00s\n", True),
+            "pytest --collect-only -q -k": ("t.py::test_a\n\n1/3 tests collected (2 deselected) in 0.00s\n", True),
+            "pytest --collect-only -q -k, none found": ("\nno tests collected (3 deselected) in 0.00s\n", True),
             "pytest, some skipped": ("== 1 passed, 3 skipped, 1 warning in 61.20s (0:01:01) ==\n", False),
             "pytest, an expected failure": ("1 xfailed in 0.02s\n", False),
             "pytest, a broken import": ("== 1 error in 0.10s ==\n", False),

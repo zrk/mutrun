@@ -43,7 +43,8 @@ VERDICTS = ("killed", "survived", "accidental", "invalid", "not-applicable", "ti
             "broken-baseline", "not-run")
 # The line in which unittest, pytest and vitest, in this order, count the tests of a run.
 SUMMARY = re.compile(r"^Ran \d+ tests? in "
-                     r"|^(?:=+ )?(?:no tests ran|\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed"
+                     r"|^(?:=+ )?(?:no tests ran|(?:no|\d+(?:/\d+)?) tests? collected(?: \(\d+ deselected\))?"
+                     r"|\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed"
                      r"|warnings?|errors?)(?:, \d+ [a-z ]+)*) in \d+\.\d+s"
                      r"|^ *Tests  (?:no tests|\d+ .*\(\d+\))$|^No test files found", re.M)
 # What such a line says when a test ran. unittest, and pytest before 9, print the same for a
