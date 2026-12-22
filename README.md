@@ -398,6 +398,8 @@ away and an exception in mutrun. After every test, no clone is left that the tes
 
 The tests make their git repositories in `TMPDIR`, with `GIT_CONFIG_GLOBAL=/dev/null` and
 `GIT_CONFIG_NOSYSTEM=1`, and remove them; no test runs `mutrun` against a real project.
+`.github/workflows/tests.yml` runs them on Ubuntu and macOS for every push and pull request,
+with Python 3.11 and the newest one.
 
 ## License
 
