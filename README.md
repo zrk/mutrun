@@ -6,6 +6,41 @@ test command that has to catch it. Without mutrun, an agent carries such a plan 
 edit, run, write down, put back — for about 0.3 $ and two minutes a mutant. `mutrun PLAN.toml`
 does the same in the seconds the tests take. It makes no mutants itself.
 
+A plan of two mutants:
+
+```toml
+repo = "/tmp/demo"
+
+[[mutant]]
+id = "M1"
+file = "calc.py"
+old = "return a + b"
+new = "return a - b"
+test = "python3 -m unittest test_calc"
+witness = "add is wrong"      # what the failing test has to print
+
+[[mutant]]
+id = "M2"
+file = "tool.sh"
+old = "exit 2"                # the exit without a name
+new = "exit 3"
+test = "sh test_tool.sh"
+witness = "FAIL"
+```
+
+```
+$ mutrun plan.toml; echo "exit $?"     # a real run, the paths shortened
+baseline test-2: green 0.0s, 1 mutant: sh test_tool.sh
+baseline test-1: green 0.1s, 1 mutant: python3 -m unittest test_calc
+M2 SURVIVED 0.1s test: sh test_tool.sh
+M1 killed 0.2s test: python3 -m unittest test_calc
+mutrun: 2 mutants, 1 met the expectation, 1 did not: killed 1, survived 1; 2 baselines; wall 0.6s; out /tmp/mutrun-x1
+exit 1
+```
+
+M1 is caught by the test meant for it. M2 is a hole in the tests: none of them calls `tool.sh`
+without a name. [A worked example](#a-worked-example) shows the other verdicts.
+
 The reviewer can be a person or a coding agent: mutrun only needs the plan. It suits agents
 well, because the plan says exactly what each test is supposed to catch, and the verdicts come
 back as `result.json` rather than as a story.
@@ -26,6 +61,7 @@ mutrun -h
 
 ```
 mutrun [--jobs N] [--timeout SEC] [--out DIR] [--keep] PLAN.toml
+mutrun --version        # what changed in it: CHANGELOG.md
 ```
 
 | option | meaning |

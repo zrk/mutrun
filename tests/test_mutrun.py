@@ -543,6 +543,12 @@ class Plans(Case):
 
 
 class CommandLine(unittest.TestCase):
+    def test_the_version_is_the_newest_of_the_changelog(self):
+        with open(os.path.join(HERE, "..", "CHANGELOG.md"), encoding="utf-8") as f:
+            newest = next(line for line in f if line.startswith("## ")).split()[1]
+        r = run(MUTRUN, "--version")
+        self.assertEqual((r.returncode, r.stdout), (0, f"mutrun {newest}\n"), r.stderr)
+
     def test_help_names_the_trap_of_an_editable_install(self):
         r = run(MUTRUN, "-h")
         shown = " ".join(r.stdout.split())

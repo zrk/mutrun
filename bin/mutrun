@@ -34,6 +34,7 @@ try:
 except ImportError:  # Python older than 3.11
     tomllib = None
 
+VERSION = "0.1.0"   # the newest one of CHANGELOG.md
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 PLAN_KEYS = {"repo", "ref", "cwd", "setup", "check", "suite", "mutant"}
 MUTANT_KEYS = {"id", "file", "old", "new", "test", "suite", "witness", "expect"}
@@ -879,6 +880,7 @@ def main(argv):
     parser.add_argument("--out", help="a new or empty directory for the logs, result.json and the "
                                       "clones (default: a new directory in TMPDIR)")
     parser.add_argument("--keep", action="store_true", help="leave the clones in place at the end")
+    parser.add_argument("--version", action="version", version=f"mutrun {VERSION}")
     parser.add_argument("plan", help="the plan, a TOML file")
     args = parser.parse_args(argv)
     try:
