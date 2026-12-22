@@ -42,11 +42,13 @@ EXPECTS = ("killed", "survived")
 VERDICTS = ("killed", "survived", "accidental", "invalid", "not-applicable", "timeout",
             "broken-baseline", "not-run")
 # The line in which unittest, pytest and vitest, in this order, count the tests of a run.
-SUMMARY = re.compile(r"^Ran (?P<ran>\d+) tests? in .*\n\s*(?:.*\bskipped=(?P<skipped>\d+))?"
+SUMMARY = re.compile(r"^Ran \d+ tests? in "
                      r"|^(?:=+ )?(?:no tests ran|\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed"
                      r"|warnings?|errors?)(?:, \d+ [a-z ]+)*) in \d+\.\d+s"
                      r"|^ *Tests  (?:no tests|\d+ .*\(\d+\))$|^No test files found", re.M)
-UNITTEST_MARK = re.compile(r"^[.sx]*[.x][.sx]*\n-{70}$|\.\.\. (?:ok|expected failure)$", re.M)
+# What such a line says when a test ran. unittest prints the same for a skipped test and for one
+# that ran and skipped a subtest, so what it counts as run has run.
+RAN_A_TEST = re.compile("^Ran [1-9]|pass|fail|error")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 GRACE = 2.0        # seconds from TERM to KILL for what is left of a process group
 SETUP_FLOOR = 600.0   # seconds: setup gets the timeout of a test or this, the longer of the two
@@ -395,17 +397,8 @@ def no_test_ran(printed):
     """Whether unittest, pytest or vitest says in PRINTED that it ran no test, and none of them
     says that it ran one. False for the output of any other runner."""
     printed = COLOUR.sub("", printed)
-    summaries = list(SUMMARY.finditer(printed))
-    return bool(summaries) and not any(ran_a_test(s, printed) for s in summaries)
-
-
-def ran_a_test(summary, printed):
-    if summary["ran"] is None:   # pytest or vitest: a count of each outcome
-        return re.search("pass|fail|error", summary[0]) is not None
-    if int(summary["ran"]) > int(summary["skipped"] or 0):
-        return True
-    # A class that setUpClass skips is in `skipped` and not in `ran`: only the marks can tell.
-    return UNITTEST_MARK.search(printed) is not None
+    summaries = [s[0] for s in SUMMARY.finditer(printed)]
+    return bool(summaries) and not any(RAN_A_TEST.search(s) for s in summaries)
 
 
 class Run:

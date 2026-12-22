@@ -363,7 +363,13 @@ class Baselines(Case):
         cases = {
             "unittest, none found": (f"\n{line}\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n", True),
             "unittest, a class skipped": (f"s\n{line}\nRan 0 tests in 0.000s\n\nOK (skipped=1)\n", True),
-            "unittest, all skipped": (f"ss\n{line}\nRan 2 tests in 0.001s\n\nOK (skipped=2)\n", True),
+            # A test that ran and skipped one of its subtests prints the same as a skipped test.
+            "unittest, a subtest skipped": (f"s\n{line}\nRan 1 test in 0.001s\n\nOK (skipped=1)\n", False),
+            "unittest -v, a subtest skipped": (
+                "test_a (t.T.test_a) ... \n  test_a (t.T.test_a) (tool='c') ... skipped 'n'\n"
+                f"\n{line}\nRan 1 test in 0.001s\n\nOK (skipped=1)\n", False),
+            "unittest -q, a subtest or a class skipped": (
+                f"{line}\nRan 1 test in 0.001s\n\nOK (skipped=1)\n", False),
             "unittest, some skipped": (f".s\n{line}\nRan 2 tests in 0.001s\n\nOK (skipped=1)\n", False),
             "unittest, one ran beside a skipped class": (
                 f"s.\n{line}\nRan 1 test in 0.001s\n\nOK (skipped=1)\n", False),
