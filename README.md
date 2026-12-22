@@ -113,8 +113,10 @@ expect = "killed"                       # default; "survived" when the reviewer 
 - `[suite.NAME]` with `run`: a set of tests that several mutants share. The mutants still go
   one at a time, each in a run of its own; they share the command, never the edit. `green` is
   a text that the clean run has to print, for a runner whose empty run mutrun does not know
-  (see "What happens"), or to hold the number of tests. An inline `test` has no `green`: make
-  it a suite.
+  (see "What happens"), or to hold the number of tests. It is looked for anywhere in the
+  output, so `7 passed` is found in `17 passed` too; with `pytest -q`, whose last line starts
+  with the number, `green = "\n7 passed"` is exact. An inline `test` has no `green`: make it a
+  suite.
 - `[[mutant]]`: `id` (letters, digits, `.`, `_`, `-`; it names the log, so `M1` and `m1` are
   one id), `file` (relative to the tree, no `..`), `old` (not empty), `new` (may be empty), one
   of `suite` and `test`, `witness` and `expect` as above.
