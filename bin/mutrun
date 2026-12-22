@@ -10,8 +10,8 @@ stdout: one line per baseline and per mutant, then a summary line. DIR/result.js
 same, DIR/<id>.log the output of each mutant, DIR/baseline/ and DIR/setup/ the rest.
 Exit 0 when every mutant met its expectation, 1 when one did not, 2 when the plan or the
 command line cannot be used (nothing has been made then), 3 when mutrun failed in itself or
-left a clone behind, 130 when it was interrupted. The clones go and DIR/result.json is
-written on every way out but KILL.
+left a clone behind, 130 when it was interrupted. Once the first step has begun, the clones go
+and DIR/result.json is written on every way out but KILL.
 """
 import argparse
 import json
