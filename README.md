@@ -33,7 +33,7 @@ mutrun [--jobs N] [--timeout SEC] [--out DIR] [--keep] PLAN.toml
 | `--jobs N` | clones that run at once, default 4; never more clones than mutants |
 | `--timeout SEC` | seconds for one test run or one gate, default 300; the setup gets this or 600, the longer |
 | `--out DIR` | a new or an empty directory outside the repo for the logs, `result.json` and the clones; default a new `mutrun-*` directory in `TMPDIR`, named in the summary line |
-| `--keep` | the clones stay at the end, clean, and each is named with the `git worktree remove` that takes it away |
+| `--keep` | the clones stay at the end, and each is named with the `git worktree remove` that takes it away; one that a test left dirty stays as it is, and needs `--force` there |
 
 | exit | when |
 |---|---|
