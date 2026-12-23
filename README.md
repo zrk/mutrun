@@ -312,8 +312,11 @@ the test alone is no better: some runners print it for a test that passes. Take 
 together, as the log has them. For unittest that is the whole line,
 `FAIL: test_add (test_calc.T.test_add)`: the short `FAIL: test_add` is also found in
 `FAIL: test_add_text` and in the same name of another class. For node:test it is `✖ adds two (`,
-with the bracket that opens the time, since `✖ adds two` is also found in `✖ adds two numbers`;
-up to Node 22 it is `not ok 1 - adds two`.
+with the bracket that opens the time, since `✖ adds two` is also found in `✖ adds two numbers`.
+In TAP output, the default up to Node 22, it is the line `not ok 1 - adds two` with its end,
+written `"not ok 1 - adds two\n"` in the plan, for the same reason. The number starts again in
+every `describe`: where two of them hold a test of the same name, take text that only the
+intended one prints, such as the message of its assert.
 
 What else makes a verdict lie, beyond the reach of mutrun:
 
