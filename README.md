@@ -1,15 +1,55 @@
 # mutrun
 
-`mutrun` runs a plan of mutants that a reviewer wrote, with no model in the loop. The reviewer
-reads a change and writes the plan: every mutant is one exact text edit of one file and the
-test command that has to catch it. Without mutrun, an agent carries such a plan out by hand —
-edit, run, write down, put back — for about 0.3 $ and two minutes a mutant. `mutrun PLAN.toml`
-does the same in the seconds the tests take. It makes no mutants itself.
+A mutant is a small deliberate bug: if your tests still pass with it in place, they have a
+hole. `mutrun` runs a list of such bugs, a plan that you or a coding agent wrote, each in a
+clean copy of a commit, and says which ones the tests notice. Every mutant is one exact text
+edit of one file and the test command that has to catch it; the verdicts are lines on stdout
+and a `result.json`.
 
-A plan of two mutants:
+## Before you use it
 
-```toml
-repo = "/tmp/demo"
+- It needs Python 3.11 or newer, git 2.30 or newer, and Linux or macOS. It is one file,
+  `bin/mutrun`, with the standard library only. Windows is not supported.
+- It is not for finding mutants, since it generates none, nor for code that is not committed.
+- A plan is shell code: it runs with your rights and your environment, in no sandbox. Run only
+  plans you trust, and no tests that reach a real database or service: the clean copy protects
+  your files, nothing else.
+- It writes logs and up to `--jobs` full checkouts to a new `mutrun-*` directory in `TMPDIR`.
+  The checkouts go at the end, the logs stay until you delete them. While it runs, the checkouts
+  are registered as worktrees in the `.git` of your repo; mutrun does not touch your files, index
+  and branches.
+
+## Install
+
+```
+git clone https://github.com/zrk/mutrun
+mkdir -p ~/.local/bin
+ln -s "$PWD/mutrun/bin/mutrun" ~/.local/bin/mutrun
+export PATH="$HOME/.local/bin:$PATH"
+mutrun --version
+```
+
+Any directory on `PATH` will do. Where `~/.local/bin` is not on it yet, add the `export` line to
+the profile of your shell.
+
+## First run
+
+This makes a small repository, `demo`, whose only test calls `add` and not `sub`, and a plan
+beside it with a bug in each:
+
+```
+mkdir demo && cd demo && git init -q
+echo '__pycache__/' > .gitignore
+printf 'def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n' > calc.py
+cat > test_calc.py <<'EOF'
+import unittest, calc
+class T(unittest.TestCase):
+    def test_add(self):
+        self.assertEqual(calc.add(2, 3), 5, "add is " + "wrong")
+EOF
+git add . && git -c user.name=demo -c user.email=demo@example.invalid commit -qm demo
+cat > ../plan.toml <<EOF
+repo = "$PWD"
 
 [[mutant]]
 id = "M1"
@@ -17,51 +57,78 @@ file = "calc.py"
 old = "return a + b"
 new = "return a - b"
 test = "python3 -m unittest test_calc"
-witness = "add is wrong"      # what the failing test has to print
+witness = "add is wrong"
 
 [[mutant]]
 id = "M2"
-file = "tool.sh"
-old = "exit 2"                # the exit without a name
-new = "exit 3"
-test = "sh test_tool.sh"
-witness = "FAIL"
+file = "calc.py"
+old = "return a - b"
+new = "return a + b"
+test = "python3 -m unittest test_calc"
+witness = "sub is wrong"
+EOF
+mutrun ../plan.toml
+```
+
+It exits 1 and prints, the mutants in the order they end:
+
+```
+baseline test-1: green 0.1s, 2 mutants: python3 -m unittest test_calc
+M1 killed 0.1s test: python3 -m unittest test_calc
+M2 SURVIVED 0.1s test: python3 -m unittest test_calc
+mutrun: 2 mutants, 1 met the expectation, 1 did not: killed 1, survived 1; 1 baseline; wall 0.3s; out /tmp/mutrun-wb4ky45w
+```
+
+M1 is caught by the test meant for it: the test failed and printed the `witness`. M2 is a hole:
+no test calls `sub`.
+
+mutrun tests a commit, not your working tree: commit the code and the tests first, also the
+test that closes such a hole. Uncommitted work is not seen, and nothing warns.
+
+Two more mutants, and a syntax check of every mutated `.py` file, show other verdicts:
+
+```
+cat >> ../plan.toml <<'EOF'
+
+[[mutant]]
+id = "M3"
+file = "calc.py"
+old = "def add(a, b):"
+new = "def add(a, b, c):"
+test = "python3 -m unittest test_calc"
+witness = "add is wrong"
+
+[[mutant]]
+id = "M4"
+file = "calc.py"
+old = "return a + b"
+new = "return (a + b"
+test = "python3 -m unittest test_calc"
+witness = "add is wrong"
+
+[check]
+".py" = ["python3 -m py_compile {file}"]
+EOF
+mutrun ../plan.toml
 ```
 
 ```
-$ mutrun plan.toml; echo "exit $?"     # a real run, the paths shortened
-baseline test-2: green 0.0s, 1 mutant: sh test_tool.sh
-baseline test-1: green 0.1s, 1 mutant: python3 -m unittest test_calc
-M2 SURVIVED 0.1s test: sh test_tool.sh
+baseline test-1: green 0.1s, 4 mutants: python3 -m unittest test_calc
+M4 INVALID (gate exit 1: python3 -m py_compile {file}) 0.1s test: python3 -m unittest test_calc
+M3 ACCIDENTAL (witness not found) 0.2s test: python3 -m unittest test_calc
+M2 SURVIVED 0.2s test: python3 -m unittest test_calc
 M1 killed 0.2s test: python3 -m unittest test_calc
-mutrun: 2 mutants, 1 met the expectation, 1 did not: killed 1, survived 1; 2 baselines; wall 0.6s; out /tmp/mutrun-x1
-exit 1
+mutrun: 4 mutants, 1 met the expectation, 3 did not: killed 1, survived 1, accidental 1, invalid 1; 1 baseline; wall 0.5s; out /tmp/mutrun-e3qxtvc8
 ```
 
-M1 is caught by the test meant for it. M2 is a hole in the tests: none of them calls `tool.sh`
-without a name. [A worked example](#a-worked-example) shows the other verdicts.
-
-The reviewer can be a person or a coding agent: mutrun only needs the plan. It suits agents
-well, because the plan says exactly what each test is supposed to catch, and the verdicts come
-back as `result.json` rather than as a story.
-
-## Install
-
-One file, `bin/mutrun`: Python 3.11 or newer (for `tomllib`), the standard library only, and
-git. Linux and macOS; Windows is not supported, since mutrun relies on process groups and POSIX
-signals.
-
-```
-git clone https://github.com/zrk/mutrun
-ln -s "$PWD/mutrun/bin/mutrun" ~/.local/bin/mutrun    # or any directory on PATH
-mutrun -h
-```
+M3 turns the test red with a `TypeError`, not with the assert, and the missing witness says so.
+M4 does not parse, so no test ran for it. `result.json` keeps the order of the plan.
 
 ## Calling it
 
 ```
 mutrun [--jobs N] [--timeout SEC] [--out DIR] [--keep] PLAN.toml
-mutrun --version        # what changed in it: CHANGELOG.md
+mutrun --version
 ```
 
 | option | meaning |
@@ -76,33 +143,34 @@ mutrun --version        # what changed in it: CHANGELOG.md
 | 0 | every mutant met its expectation |
 | 1 | a mutant did not |
 | 2 | the plan or the command line cannot be used; nothing has been made then, no directory, no clone |
-| 3 | mutrun failed in itself (an exception, `result.json` not written) or left a clone behind; stderr and `result.json` say what. The verdicts of such a run are not to be trusted as a whole |
+| 3 | mutrun failed in itself (an exception, `result.json` not written) or left a clone behind; stderr and `result.json` say what |
 | 130 | Ctrl-C, `TERM` or `HUP` |
 
-`-h` says the same. 1 is about the code under test, 3 about mutrun: a caller that sees 3 has
-learnt nothing about the plan.
+`-h` has the short form. 1 also covers mutants that never ran (a failed setup, a red baseline):
+read the verdicts before you blame the tests. 3 means that the run may be incomplete, often
+because a test wrote a file that git does not ignore.
 
 ## The plan
 
 ```toml
 repo = "/abs/path/to/a/git/worktree"   # the code under test; its working tree and index are never touched
 ref = "HEAD"                            # the commit the clones are made of, read once at the start
-cwd = "worker"                          # where setup, gates and tests run, relative to the tree; default "."
+cwd = "app"                             # where setup, gates and tests run, relative to the tree; default "."
 setup = "uv sync --locked"              # once per clone, optional
 check = { ".sh" = ["sh -n {file}", "dash -n {file}"], ".py" = ["python3 -m py_compile {file}"] }
 
-[suite.start_line]                      # a focused set of tests, chosen for a group of mutants
-run = "uv run pytest -q -x tests/test_start_sh.py -k 'start or front'"
+[suite.config]                          # a focused set of tests, chosen for a group of mutants
+run = "uv run pytest -q -x tests/test_run.py -k 'config'"
 green = "7 passed"                      # text the baseline has to print, or it is not green; optional
 
 [[mutant]]
 id = "M1"
-file = "worker/bin/start.sh"
-old = '''[ -f "$START" ] || [ -L "$START" ]'''
-new = '''[ -e "$START" ]'''
-suite = "start_line"                    # or test = "…", a command of its own; exactly one of the two
-witness = "assert (2, [])"              # text the failing run has to print; required with "killed"
-expect = "killed"                       # default; "survived" when the reviewer found no test for it
+file = "app/bin/run.sh"
+old = '''[ -f "$CONFIG" ]'''
+new = '''[ -e "$CONFIG" ]'''
+suite = "config"                        # or test = "…", a command of its own; exactly one of the two
+witness = "config is a directory"       # text the failing run has to print; required with "killed"
+expect = "killed"                       # default; "survived" when you know that no test holds it
 ```
 
 - `repo` is the top of a git worktree, an absolute path. `ref` names a commit there; `cwd` has
@@ -128,6 +196,9 @@ expect = "killed"                       # default; "survived" when the reviewer 
   none.
 - Every command goes to `/bin/sh -c`, with the environment of the caller minus the variables
   that point git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like).
+- Whatever a setup, gate or test writes into the tree has to be ignored by the committed
+  `.gitignore`: `__pycache__/`, `.pytest_cache/`, build output. A file that is not takes the
+  clone out of use and leaves it behind, with exit 3, and mutants may end as `not-run`.
 - A key the format does not know, a mutant with both `suite` and `test` or with neither, an
   unknown suite, an id given twice in any letter case, a `killed` mutant without a `witness`,
   a wrong type or a file that is no TOML: exit 2, one line on stderr that names the place.
@@ -138,9 +209,8 @@ expect = "killed"                       # default; "survived" when the reviewer 
 
 1. `--jobs` clones, each `git worktree add --detach` of the commit under `DIR/clones/`, made
    one after the other, then the `setup` in each, at once. A setup that fails or leaves
-   `git status` not empty takes its clone out of use (`DIR/setup/<clone>.log`). mutrun asks
-   `git status --porcelain --untracked-files=all`, so that every untracked file shows, whatever
-   `status.showUntrackedFiles` says.
+   `git status` not empty takes its clone out of use (`DIR/setup/<clone>.log`). Every
+   untracked file counts, whatever `status.showUntrackedFiles` says.
 2. The baselines: every distinct test command, once on the clean tree, the clones sharing the
    work. A suite that ten mutants use runs once; so does a `test` that two mutants share. A
    filter that matches no test can exit 0, and every mutant would then survive; so a baseline
@@ -155,8 +225,8 @@ expect = "killed"                       # default; "survived" when the reviewer 
 3. The mutants, the clones sharing the work, each mutant on its own:
    1. `old` has to start exactly once in `file`, overlaps counted, and `file` has to be a
       tracked plain file inside the tree, no symlink; otherwise `not-applicable`.
-   2. The text is replaced, the bytecode Python cached for the file is removed (see below), and
-      the gates of its suffix run; one that fails or times out makes it `invalid`.
+   2. The text is replaced, the bytecode Python cached for the file is removed, and the
+      gates of its suffix run; one that fails or times out makes it `invalid`.
    3. The test command runs in `cwd`, in a process group of its own, its output in
       `DIR/<id>.log`. After a timeout the group gets `TERM`, `KILL` two seconds later; what a
       test that ended by itself left running in its group is ended the same way, so that it
@@ -188,22 +258,17 @@ The running tests are ended (`TERM`, two seconds later `KILL`), the clones remov
 - a reader that goes away, as in `mutrun plan.toml | head -3`: the lines stop, the run goes on
   to the end, and the exit is that of the verdicts.
 
-`KILL`, of mutrun or of its process group by a harness timeout, cannot be caught. Every test
+`KILL`, of mutrun or of its process group by the timeout of a tool, cannot be caught. Every test
 runs in a session of its own, so it runs on to its own end, the mutant stays in its clone and
-the clones stay registered with git. To clean up after it:
+the clones stay registered with git. To clean up after it, the first line for every clone under
+`DIR/clones`:
 
 ```
-git -C REPO worktree remove --force DIR/clones/c1    # for every clone under DIR/clones
+git -C REPO worktree remove --force DIR/clones/c1
 git -C REPO worktree prune
 ```
 
 Run a long plan in the background rather than under a tool's timeout.
-
-Why mutrun writes the bytes back before git: a test that sets the mtime of the file back can
-leave the mutant with the size and mtime the index holds, and `git checkout` then takes it for
-the clean file. Why the bytecode goes: Python takes `__pycache__/<name>.*.pyc` when the whole
-seconds of the mtime and the size match, so an edit of the same size, `+` to `-`, made in the
-second the cache was written, would run the code from before it. The tests reproduce both.
 
 ## Verdicts
 
@@ -220,13 +285,11 @@ second the cache was written, would run the code from before it. The tests repro
 
 The witness is looked for in what the test printed, not in the header of the log nor in what
 a gate printed. Take text that only the intended failure prints: the node id of the failing
-test (`FAILED tests/test_start_sh.py::test_start_line`), the message of the assert or the values
+test (`FAILED tests/test_run.py::test_config`), the message of the assert or the values
 it compares. A traceback prints the source line of the assert whatever went wrong in it, so
 the text of that line also turns up when the test crashes there for another reason, and an
 `accidental` passes for `killed`. Prefer these to the wording of a shell's error, which
-depends on the machine: a witness `apply: `, written for the shell's complaint that there is
-no `apply` command, misses on macOS, where `/usr/bin/apply` exists and prints `usage: apply …`;
-mutrun then rightly says `ACCIDENTAL`.
+depends on the machine.
 
 What else makes a verdict lie, beyond the reach of mutrun:
 
@@ -275,10 +338,10 @@ so the trap is back. The venv goes with the clone.
 ## Output
 
 - stdout, a line per baseline as it ends, with its seconds, so that a set too slow to be
-  focused shows: `baseline suite start_line: green 4.1s, 2 mutants`, and for an inline test
+  focused shows: `baseline suite config: green 4.1s, 2 mutants`, and for an inline test
   `baseline test-1: RED (exit 1) 0.3s, 1 mutant: <command>`. The other reasons in the brackets
   are `no test ran` and `green text not found`.
-- stdout, a line per mutant as it ends: `M1 killed 3.2s suite start_line`,
+- stdout, a line per mutant as it ends: `M1 killed 3.2s suite config`,
   `M7 SURVIVED 1.0s test: <command>`. The verdict is in capitals when the expectation was not
   met; the reason follows in brackets, `M9 ACCIDENTAL (witness not found) …`.
 - stdout, last: `mutrun: 9 mutants, 7 met the expectation, 2 did not: killed 6, survived 2,
@@ -293,113 +356,33 @@ so the trap is back. The venv goes with the clone.
 - `DIR/<id>.log` per mutant, also one that was not run; `DIR/baseline/suite-<name>.log` and
   `DIR/baseline/test-<n>.log`; `DIR/setup/<clone>.log`.
 
-## A worked example
-
-The tree of the tests, `tests/test_mutrun.py`: `calc.py` with `add` and its
-unittest, whose message is `"add " + "is wrong"`; `tool.sh`, which greets a name and exits 2
-without one, and `test_tool.sh`, which calls it with a name only.
-
-```toml
-repo = "/tmp/demo"
-check = { ".sh" = ["sh -n {file}"], ".py" = ["python3 -m py_compile {file}"] }
-
-[suite.calc]
-run = "python3 -m unittest -q test_calc"
-
-[[mutant]]
-id = "M1"
-file = "calc.py"
-old = "return a + b"
-new = "return a - b"
-suite = "calc"
-witness = "add is wrong"
-
-[[mutant]]
-id = "M2"
-file = "calc.py"
-old = "def add(a, b):"
-new = "def add(a, b, c):"
-suite = "calc"
-witness = "add is wrong"
-
-[[mutant]]
-id = "M3"
-file = "tool.sh"
-old = "exit 2"
-new = "exit 3"
-test = "sh test_tool.sh"
-expect = "survived"   # no test calls tool.sh without a name
-
-[[mutant]]
-id = "M4"
-file = "tool.sh"
-old = 'echo "hello, $1"'
-new = 'echo "hello, $1'
-test = "sh test_tool.sh"
-witness = "FAIL: greeting is"
-```
-
-```
-$ mutrun --out /tmp/demo-run plan.toml; echo "exit $?"     # a real run, the paths shortened
-baseline test-1: green 0.0s, 2 mutants: sh test_tool.sh
-baseline suite calc: green 0.0s, 2 mutants
-M4 INVALID (gate exit 2: sh -n {file}) 0.1s test: sh test_tool.sh
-M3 survived 0.1s test: sh test_tool.sh
-M1 killed 0.1s suite calc
-M2 ACCIDENTAL (witness not found) 0.1s suite calc
-mutrun: 4 mutants, 2 met the expectation, 2 did not: killed 1, survived 1, accidental 1, invalid 1; 2 baselines; wall 0.4s; out /tmp/demo-run
-exit 1
-```
-
-M1 is caught by the assert meant for it. M2 turns the test red with a `TypeError`, not with
-the assert: the test does not hold the arity of `add`, and the witness says so. M3 survives as
-the reviewer said it would; expected to survive, it needs no witness. M4 does not parse, so no
-test ran for it. The lines come in the order the mutants end; `result.json` keeps the order of
-the plan.
-
 ## Known limits
 
-- It runs the plan and makes no mutants: a generator for the changed lines of a diff would
-  have to write the plan.
 - A process a test starts in a session or a process group of its own outlives the run of that
-  test; only its own group is ended. No test of mutrun checks that no process is left after an
-  ordinary run.
+  test; only its own group is ended.
 - The clones see what the commit has: submodules are not checked out, ignored files such as
   `.venv` or `node_modules` are not there until `setup` makes them.
 - Ignored files never show in `git status`: what one mutant's run leaves there (a build
   output, `.pytest_cache`) stays in the clone for the next mutant. A build that trusts it by
   something other than the mtime can carry one mutant into the next one's test.
-- `ref` is a commit: uncommitted work in `repo` is not under test, and nothing warns. A plan
-  written against a dirty tree gives `not-applicable` at best, verdicts about older code at
-  worst.
 - `old` and `witness` made of white space only are refused as empty, so a mutant that only
   takes away an indentation or a blank line cannot be written.
 - Bytecode is removed only from `__pycache__` beside the file. With `PYTHONPYCACHEPREFIX` set
-  the cache is elsewhere, and the race above is open again.
-- After a test that ended by itself, its process group is signalled by the pid of its leader,
-  who has been reaped. A pid taken again at once by the leader of another clone's test would get
-  that `TERM`; it needs the pid space to wrap within microseconds.
-- The tests never exercise a signal during the setup or a gate, a second signal, a `file` that
-  cannot be read, lies outside the tree or is no file, `cwd` other than `.` and `ref` other
-  than `HEAD`.
-- A signal in the instant between the start and the first step, or a second one in the instant
-  before the cleanup ignores them, ends mutrun with 130 and nothing more than an empty `DIR`,
-  or with the cleanup not done.
+  the cache is elsewhere, and an edit of the same size, `+` to `-`, made within a second of the
+  run before it can run the code from before it.
+- A signal in the instant before the first step, or a second one in the instant before the
+  cleanup, can end mutrun without `result.json` or with clones left.
 - Every clone is a full checkout: for a large tree `--jobs` times its size on disk.
 
 ## Tests
 
 ```
-python3 -B tests/test_mutrun.py                  # all of them; the last line is "passed: N  failed: M"
+python3 -B tests/test_mutrun.py
 python3 -B tests/test_mutrun.py Verdicts.test_killed
-MUTRUN_UNDER_TEST=/path/to/mutrun python3 -B tests/test_mutrun.py    # another copy
 ```
 
-They cover every verdict, the exit codes, suites and their baselines, a baseline that ran no
-test, plans that cannot be read, two jobs at once, the source repo left untouched, the clones removed or kept, a dirty
-clone, a failed setup, the git of the caller and stale bytecode; and the ways out: `INT`,
-`TERM` and `HUP`, a test deaf to `TERM`, a signal while a clone is made, a reader that goes
-away and an exception in mutrun. After every test, no clone is left that the test did not mean to leave.
+The first line runs them all, and the last line it prints is `passed: N  failed: M`; names narrow
+the run. `MUTRUN_UNDER_TEST=/path/to/mutrun` in the environment tests another copy.
 
 The tests make their git repositories in `TMPDIR`, with `GIT_CONFIG_GLOBAL=/dev/null` and
 `GIT_CONFIG_NOSYSTEM=1`, and remove them; no test runs `mutrun` against a real project.
