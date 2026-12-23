@@ -860,9 +860,10 @@ EPILOG = (
     "and result.json); 130: interrupted. "
     "The trap of an editable install: a test that starts the package through a .venv of the "
     "working tree imports the working tree, not the clone, and the mutant falsely survives. Let "
-    "`setup` make a temporary venv in the clone, with a .pth file that puts the clone first (the "
-    "README has the lines), and put a surely deadly mutation first in the plan: when that one "
-    "survives, the tests do not run the clone.")
+    "`setup` make a temporary venv in the clone, with a .pth file that puts the clone first, and "
+    "put a surely deadly mutation first in the plan: when that one survives, the tests do not run "
+    "the clone. The format of the plan and the lines of such a setup are in the README, "
+    "https://github.com/zrk/mutrun")
 
 
 def main(argv):
@@ -872,8 +873,8 @@ def main(argv):
     parser.add_argument("--jobs", type=int, default=4, help="clones that run at once (default 4)")
     parser.add_argument("--timeout", type=float, default=300.0,
                         help="seconds for one test or gate (default 300); setup gets at least 600")
-    parser.add_argument("--out", help="a new or empty directory for the logs, result.json and the "
-                                      "clones (default: a new directory in TMPDIR)")
+    parser.add_argument("--out", help="a new or empty directory outside the repo for the logs, "
+                                      "result.json and the clones (default: a new directory in TMPDIR)")
     parser.add_argument("--keep", action="store_true", help="leave the clones in place at the end")
     parser.add_argument("--version", action="version", version=f"mutrun {VERSION}")
     parser.add_argument("plan", help="the plan, a TOML file")
