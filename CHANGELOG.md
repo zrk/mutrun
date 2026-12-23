@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The README corrects what it says about the witness of a first look, of unittest and of
+  node:test, and its setup for `node_modules` works without a `.bin` or a workspace.
+
 ## 0.1.1
 
 What field runs showed.

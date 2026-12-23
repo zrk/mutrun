@@ -560,7 +560,7 @@ class Plans(Case):
 class CommandLine(unittest.TestCase):
     def test_the_version_is_the_newest_of_the_changelog(self):
         with open(os.path.join(HERE, "..", "CHANGELOG.md"), encoding="utf-8") as f:
-            newest = next(line for line in f if line.startswith("## ")).split()[1]
+            newest = next(line for line in f if re.match(r"## \d", line)).split()[1]   # not "Unreleased"
         r = run(MUTRUN, "--version")
         self.assertEqual((r.returncode, r.stdout), (0, f"mutrun {newest}\n"), r.stderr)
 
