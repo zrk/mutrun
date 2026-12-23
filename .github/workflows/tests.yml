@@ -14,8 +14,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python: ["3.11", "3.x"]   # the oldest one with tomllib, and the newest release
+        include:
+          - os: ubuntu-latest
+            python: "3.11"   # the oldest one with tomllib
+          - os: ubuntu-latest
+            python: "3.x"    # the newest release
+          # One macOS job: GitHub often has no second Mac to give and cancels the run.
+          - os: macos-latest
+            python: "3.x"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
