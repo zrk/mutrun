@@ -203,7 +203,9 @@ expect = "killed"                       # default; "survived" when you know that
 - When you do not know yet which test fails, take a first look with `expect = "survived"` and no
   witness on every mutant: `survived` is a hole, `KILLED` only says that the run was red, and
   exit 1 is normal there. Then give each `KILLED` one its witness, from `DIR/<id>.log`, remove
-  its `expect` and run the plan again.
+  its `expect` and run the plan again. Take the witness only from a failure that the edit
+  explains: `EADDRINUSE` or a locked database in the log means that the tests cannot run beside
+  a copy of themselves, and then both runs need `--jobs 1`.
 - To run a few mutants again, copy the plan and delete the other `[[mutant]]` blocks, nothing
   else: a suite that no mutant uses is not run.
 - Every command goes to `/bin/sh -c`, with the environment of the caller minus the variables
