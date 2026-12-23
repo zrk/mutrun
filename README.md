@@ -376,6 +376,8 @@ so the trap is back. The venv goes with the clone.
 
 ## Tests
 
+From the checkout of mutrun:
+
 ```
 python3 -B tests/test_mutrun.py
 python3 -B tests/test_mutrun.py Verdicts.test_killed
