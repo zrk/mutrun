@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import signal
 import shlex
 import shutil
@@ -339,7 +340,9 @@ class Verdicts(Case):
                          ["broken-baseline", "broken-baseline", "killed"], r.stdout)
         self.assertEqual(m["M1"]["detail"], "baseline bad exit 3")
         self.assertEqual(self.runs("bad"), 1, "the baseline alone; its mutants are not run")
-        self.assertIn("baseline suite bad: RED (exit 3) ", r.stdout)
+        log = re.escape(os.path.join(self.out, "baseline", "suite-bad.log"))
+        self.assertRegex(r.stdout, rf"(?m)^baseline suite bad: RED \(exit 3\) \d+\.\ds, 2 mutants, see {log}$")
+        self.assertRegex(r.stdout, r"(?m)^baseline test-1: green \d+\.\ds, 1 mutant: ")
         self.assertEqual(r.returncode, 1)
 
 

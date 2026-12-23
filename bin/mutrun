@@ -577,7 +577,8 @@ class Run:
         state = "green" if b.verdict == "green" else f"{b.verdict.upper()} ({b.detail})"
         what = "suite " + ", ".join(b.suites) if b.suites else b.name
         tail = "" if b.suites else f": {b.command}"
-        self.say(f"baseline {what}: {state} {b.seconds:.1f}s, {n} mutant{'' if n == 1 else 's'}{tail}")
+        see = "" if b.verdict == "green" else f", see {b.log}"
+        self.say(f"baseline {what}: {state} {b.seconds:.1f}s, {n} mutant{'' if n == 1 else 's'}{see}{tail}")
         self.check_clean(clone, f"baseline {b.name}")
 
     def not_applicable(self, clone, m, target):

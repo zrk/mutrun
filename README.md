@@ -339,8 +339,8 @@ so the trap is back. The venv goes with the clone.
 
 - stdout, a line per baseline as it ends, with its seconds, so that a set too slow to be
   focused shows: `baseline suite config: green 4.1s, 2 mutants`, and for an inline test
-  `baseline test-1: RED (exit 1) 0.3s, 1 mutant: <command>`. The other reasons in the brackets
-  are `no test ran` and `green text not found`.
+  `baseline test-1: RED (exit 1) 0.3s, 1 mutant, see DIR/baseline/test-1.log: <command>`. The
+  other reasons in the brackets are `no test ran` and `green text not found`.
 - stdout, a line per mutant as it ends: `M1 killed 3.2s suite config`,
   `M7 SURVIVED 1.0s test: <command>`. The verdict is in capitals when the expectation was not
   met; the reason follows in brackets, `M9 ACCIDENTAL (witness not found) …`.
