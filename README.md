@@ -305,9 +305,9 @@ the text of that line also turns up when the test crashes there for another reas
 depends on the machine.
 
 The mark of the runner alone (`✖`, `●`, `FAILED`) or a bare `AssertionError` is no witness: any
-other red test prints it, and with some runners a file that does not load does too. The name
-alone is none either: some runners print it for a test that passes. Take the two together
-as the log has them: `FAIL: test_add` for unittest, `✖ adds two` for node:test, or
+other red test prints it, and with some runners a file that does not load does too. The name of
+the test alone is no better: some runners print it for a test that passes. Take the two
+together, as the log has them: `FAIL: test_add` for unittest, `✖ adds two` for node:test, or
 `not ok 1 - adds two` up to Node 22.
 
 What else makes a verdict lie, beyond the reach of mutrun:
