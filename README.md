@@ -309,8 +309,11 @@ depends on the machine.
 The mark of the runner alone (`✖`, `●`, `FAILED`) or a bare `AssertionError` is no witness: any
 other red test prints it, and with some runners a file that does not load does too. The name of
 the test alone is no better: some runners print it for a test that passes. Take the two
-together, as the log has them: `FAIL: test_add` for unittest, `✖ adds two` for node:test, or
-`not ok 1 - adds two` up to Node 22.
+together, as the log has them. For unittest that is the whole line,
+`FAIL: test_add (test_calc.T.test_add)`: the short `FAIL: test_add` is also found in
+`FAIL: test_add_text` and in the same name of another class. For node:test it is `✖ adds two (`,
+with the bracket that opens the time, since `✖ adds two` is also found in `✖ adds two numbers`;
+up to Node 22 it is `not ok 1 - adds two`.
 
 What else makes a verdict lie, beyond the reach of mutrun:
 
