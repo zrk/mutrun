@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1
+
+What field runs showed.
+
+- A file that is gone a second later, as a file watcher leaves one, no longer takes a clone out
+  of use and its mutants with it.
+- The first line, on stderr, comes before any clone is made: the number of mutants and
+  baselines, the commit and the output directory.
+- The line of a baseline that is not green names its log.
+- The README says what is no witness, how to take a first look when you do not know the failing
+  test yet, how to set up `node_modules`, how long `--timeout` should be and how to run a few
+  mutants again.
+
 ## 0.1.0
 
 The first release.

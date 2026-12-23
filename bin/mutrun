@@ -35,7 +35,7 @@ try:
 except ImportError:  # Python older than 3.11
     tomllib = None
 
-VERSION = "0.1.0"   # the newest one of CHANGELOG.md
+VERSION = "0.1.1"  # the newest one of CHANGELOG.md
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 PLAN_KEYS = {"repo", "ref", "cwd", "setup", "check", "suite", "mutant"}
 MUTANT_KEYS = {"id", "file", "old", "new", "test", "suite", "witness", "expect"}
