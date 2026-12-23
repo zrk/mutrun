@@ -200,7 +200,8 @@ expect = "killed"                       # default; "survived" when you know that
   that point git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like).
 - Whatever a setup, gate or test writes into the tree has to be ignored by the committed
   `.gitignore`: `__pycache__/`, `.pytest_cache/`, build output. A file that is not takes the
-  clone out of use and leaves it behind, with exit 3, and mutants may end as `not-run`.
+  clone out of use and leaves it behind, with exit 3, and mutants may end as `not-run`. A file
+  watcher may put a file there for a moment: run jest with `--watchman=false`.
 - A key the format does not know, a mutant with both `suite` and `test` or with neither, an
   unknown suite, an id given twice in any letter case, a `killed` mutant without a `witness`,
   a wrong type or a file that is no TOML: exit 2, one line on stderr that names the place.
@@ -234,8 +235,8 @@ expect = "killed"                       # default; "survived" when you know that
       test that ended by itself left running in its group is ended the same way, so that it
       cannot write into the clone later.
    4. Put back: mutrun writes the bytes it read, `git checkout -- <file>` runs, the bytes are
-      compared and `git status` has to be empty. Otherwise the clone is not used any more and
-      stderr says why; its mutants go to the other clones.
+      compared and `git status` has to be empty, if not at once then a second later. Otherwise
+      the clone is not used any more and stderr says why; its mutants go to the other clones.
 4. The clones are removed with `git worktree remove`, never `--force`. One that git refuses
    stays where it is; stderr, the summary line (`clones left: N`) and `result.json`
    (`clones_left`) say so, and the exit is 3.

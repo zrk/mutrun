@@ -54,7 +54,8 @@ SUMMARY = re.compile(r"^Ran \d+ tests? in "
 RAN_A_TEST = re.compile("^Ran [1-9]|pass|fail|error|skipped.* in ")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 GRACE = 2.0        # seconds from TERM to KILL for what is left of a process group
-SETUP_FLOOR = 600.0   # seconds: setup gets the timeout of a test or this, the longer of the two
+SETTLE = 1.0       # seconds until the second look at a clone that is not clean
+SETUP_FLOOR = 600.0  # seconds: setup gets the timeout of a test or this, the longer of the two
 # Variables that point git at another repository, index or work tree. Git in a clone, the calls
 # of mutrun and those of a test alike, has to see that clone and nothing else.
 GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -460,8 +461,14 @@ class Run:
     def check_clean(self, clone, after):
         if clone.retired:
             return
-        # Every untracked file, whatever status.showUntrackedFiles of the user says.
-        r = git(clone.path, "status", "--porcelain", "--untracked-files=all")
+        # Every untracked file, whatever status.showUntrackedFiles of the user says. A clone that
+        # is not clean gets a second look, and that one counts: the cookie of a file watcher is
+        # there for a moment only.
+        look = ("status", "--porcelain", "--untracked-files=all")
+        r = git(clone.path, *look)
+        if r.returncode == 0 and r.stdout.strip():
+            time.sleep(SETTLE)
+            r = git(clone.path, *look)
         if r.returncode != 0:
             self.retire(clone, f"git status failed after {after}: {r.stderr.strip()}")
         elif r.stdout.strip():

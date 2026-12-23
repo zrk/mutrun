@@ -661,6 +661,20 @@ class Isolation(Case):
         self.assertIn("clones left: 1", r.stdout)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
 
+    def test_a_file_that_goes_by_itself_leaves_the_clone_in_use(self):
+        # The last thing the test of M1 does is to put a file there, and a process in a session of
+        # its own, as a file watcher is, takes it away 0.3 s later.
+        later = "import os, time; time.sleep(0.3); os.remove('cookie')"
+        start = ("import subprocess, sys; open('cookie', 'w').close(); "
+                 f"subprocess.Popen([sys.executable, '-c', {later!r}], start_new_session=True, "
+                 "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+        test = f"{PY_TEST}; code=$?; grep -q 'a - b' calc.py && {Q(PY)} -c {Q(start)}; exit $code"
+        r, result = self.mutrun([mutant("M1", KILL_PY, test=test), mutant("M2", KILL_SH, test=SH_TEST)],
+                                "--jobs", "1")
+        self.assertEqual([m["verdict"] for m in result["mutants"]], ["killed", "killed"], r.stdout + r.stderr)
+        self.assertIsNone(result["clones"][0]["retired"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_an_untracked_file_counts_where_git_status_hides_it(self):
         # The repository hides untracked files from a plain `git status`; a new directory, too.
         git(self.repo, "config", "status.showUntrackedFiles", "no")
