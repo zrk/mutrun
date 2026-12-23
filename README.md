@@ -202,16 +202,16 @@ expect = "killed"                       # default; "survived" when you know that
   none.
 - When you do not know yet which test fails, take a first look with `expect = "survived"` and no
   witness on every mutant: `survived` is a hole, `KILLED` only says that the run was red, and
-  exit 1 is normal there. Then take each witness from `DIR/<id>.log`, remove the `expect` and
-  run the plan again.
+  exit 1 is normal there. Then give each `KILLED` one its witness, from `DIR/<id>.log`, remove
+  its `expect` and run the plan again.
 - To run a few mutants again, copy the plan and delete the other `[[mutant]]` blocks, nothing
   else: a suite that no mutant uses is not run.
 - Every command goes to `/bin/sh -c`, with the environment of the caller minus the variables
   that point git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like).
 - Whatever a setup, gate or test writes into the tree has to be ignored by the committed
   `.gitignore`: `__pycache__/`, `.pytest_cache/`, build output. A file that is not takes the
-  clone out of use and leaves it behind, with exit 3, and mutants may end as `not-run`. A file
-  watcher may put a file there for a moment: run jest with `--watchman=false`.
+  clone out of use and leaves it behind, with exit 3, and mutants may end as `not-run`. One that
+  is gone a second later does not count; `jest --watchman=false` keeps its file watcher out.
 - A key the format does not know, a mutant with both `suite` and `test` or with neither, an
   unknown suite, an id given twice in any letter case, a `killed` mutant without a `witness`,
   a wrong type or a file that is no TOML: exit 2, one line on stderr that names the place.
@@ -273,8 +273,8 @@ The running tests are ended (`TERM`, two seconds later `KILL`), the clones remov
 
 `KILL`, of mutrun or of its process group by the timeout of a tool, cannot be caught. Every test
 runs in a session of its own, so it runs on to its own end, the mutant stays in its clone and
-the clones stay registered with git. To clean up after it, the first line for every clone under
-`DIR/clones`:
+the clones stay registered with git. To clean up after it, the first command for every clone
+under `DIR/clones`; the first line that mutrun printed names DIR:
 
 ```
 git -C REPO worktree remove --force DIR/clones/c1
@@ -306,8 +306,9 @@ depends on the machine.
 
 The mark of the runner alone (`✖`, `●`, `FAILED`) or a bare `AssertionError` is no witness: any
 other red test prints it, and with some runners a file that does not load does too. The name
-alone is none either: some runners print it for a test that passes. Take the two together,
-`✖ adds two` for node:test or `FAIL: test_add` for unittest.
+alone is none either: some runners print it for a test that passes. Take the two together
+as the log has them: `FAIL: test_add` for unittest, `✖ adds two` for node:test, or
+`not ok 1 - adds two` up to Node 22.
 
 What else makes a verdict lie, beyond the reach of mutrun:
 
@@ -356,15 +357,15 @@ so the trap is back. The venv goes with the clone.
 For `node_modules`, in every directory that has one, make a real directory and link its entries:
 the ignore rule `node_modules/` does not cover a symlink of that name, and every clone would go
 out of use. The packages of your own workspace are links in there that lead back to the working
-tree, the same trap: copy those links as they are.
+tree, the same trap: copy those links, here all under `@myscope`, and `.bin` as they are.
 
 ```toml
 setup = '''
 set -e
 real=/abs/path/to/repo/node_modules
 mkdir node_modules
-find "$real" -mindepth 1 -maxdepth 1 ! -name @myscope -exec ln -s '{}' node_modules/ ';'
-cp -RP "$real/@myscope" node_modules/    # the packages of the workspace; only where there is one
+find "$real" -mindepth 1 -maxdepth 1 ! -name .bin ! -name @myscope -exec ln -s '{}' node_modules/ ';'
+cp -RP "$real/.bin" "$real/@myscope" node_modules/    # without a workspace: "$real/.bin" alone
 '''
 ```
 
