@@ -73,6 +73,7 @@ mutrun ../plan.toml
 It exits 1 and prints, the mutants in the order they end:
 
 ```
+mutrun: 2 mutants, 1 baseline, commit 1ae8ebc01234, out /tmp/mutrun-wb4ky45w
 baseline test-1: green 0.1s, 2 mutants: python3 -m unittest test_calc
 M1 killed 0.1s test: python3 -m unittest test_calc
 M2 SURVIVED 0.1s test: python3 -m unittest test_calc
@@ -113,6 +114,7 @@ mutrun ../plan.toml
 ```
 
 ```
+mutrun: 4 mutants, 1 baseline, commit 1ae8ebc01234, out /tmp/mutrun-e3qxtvc8
 baseline test-1: green 0.1s, 4 mutants: python3 -m unittest test_calc
 M4 INVALID (gate exit 1: python3 -m py_compile {file}) 0.1s test: python3 -m unittest test_calc
 M3 ACCIDENTAL (witness not found) 0.2s test: python3 -m unittest test_calc
@@ -135,7 +137,7 @@ mutrun --version
 |---|---|
 | `--jobs N` | clones that run at once, default 4; never more clones than mutants |
 | `--timeout SEC` | seconds for one test run or one gate, default 300; the setup gets this or 600, the longer |
-| `--out DIR` | a new or an empty directory outside the repo for the logs, `result.json` and the clones; default a new `mutrun-*` directory in `TMPDIR`, named in the summary line |
+| `--out DIR` | a new or an empty directory outside the repo for the logs, `result.json` and the clones; default a new `mutrun-*` directory in `TMPDIR`, named in the first line and in the last |
 | `--keep` | the clones stay at the end, and each is named with the `git worktree remove` that takes it away; one that a test left dirty stays as it is, and needs `--force` there |
 
 | exit | when |
@@ -347,7 +349,8 @@ so the trap is back. The venv goes with the clone.
 - stdout, last: `mutrun: 9 mutants, 7 met the expectation, 2 did not: killed 6, survived 2,
   accidental 1; 3 baselines; wall 14.2s; out DIR`. After `3 baselines` it adds `clones left:
   N` and `mutrun failed: N` when there are any.
-- stderr: clones taken out of use, kept or not removed; an interrupt; a failure of mutrun.
+- stderr: first a line with the number of mutants and baselines, the commit and DIR; then clones
+  taken out of use, kept or not removed; an interrupt; a failure of mutrun.
 - `DIR/result.json`, written before the summary line: the plan, the commit, the counts, `met`
   and `total`, the wall time, the exit code, `interrupted`, `failures` (what went wrong inside
   mutrun) and `clones_left` (their paths); each baseline with its suites, command, verdict,

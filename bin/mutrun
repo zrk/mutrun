@@ -6,8 +6,9 @@ its own, in a clean clone of the tree, and the clone is put back before the next
     mutrun [--jobs N] [--timeout SEC] [--out DIR] [--keep] PLAN.toml
 
 The plan, the verdicts and an example: README.md at the top of the mutrun repository.
-stdout: one line per baseline and per mutant, then a summary line. DIR/result.json holds the
-same, DIR/<id>.log the output of each mutant, DIR/baseline/ and DIR/setup/ the rest.
+stdout: one line per baseline and per mutant, then a summary line. stderr: first a line that
+names the commit and DIR, then what goes wrong. DIR/result.json holds the same as stdout,
+DIR/<id>.log the output of each mutant, DIR/baseline/ and DIR/setup/ the rest.
 Exit 0 when every mutant met its expectation, 1 when one did not, 2 when the plan or the
 command line cannot be used (nothing has been made then), 3 when mutrun failed in itself or
 left a clone behind, 130 when it was interrupted. Once the first step has begun, the clones go
@@ -756,6 +757,9 @@ class Run:
                 self.unrun(m, "not-run", self.why_unrun(m))
 
     def steps(self):
+        n, k = len(self.plan.mutants), len(self.baselines)
+        self.say(f"mutrun: {n} mutant{'' if n == 1 else 's'}, {k} baseline{'' if k == 1 else 's'}, "
+                 f"commit {self.commit[:12]}, out {self.out}", err=True)
         self.make_clones()
         self.together(self.setup)
         self.spread(self.baselines, self.run_baseline)

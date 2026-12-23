@@ -795,6 +795,21 @@ class WaysOut(Case):
                          (True, [("c1", True)]))
         self.assertEqual(result["mutants"][0]["verdict"], "not-run")
 
+    def test_the_first_line_names_the_commit_and_the_directory(self):
+        # It comes before the clones are made: after a KILL it alone says where they are. The
+        # git here cannot make one, and the plan has two mutants with one test command.
+        fake = os.path.join(self.tmp, "fakebin")
+        os.makedirs(fake)
+        with open(os.path.join(fake, "git"), "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\ncase " $* " in *" worktree add "*) echo no clone >&2; exit 1;; esac\n'
+                    f'exec {Q(shutil.which("git"))} "$@"\n')
+        os.chmod(os.path.join(fake, "git"), 0o755)
+        env = dict(ENV, PATH=fake + os.pathsep + ENV.get("PATH", ""))
+        r, _ = self.mutrun([mutant("M1", KILL_PY, test=PY_TEST), mutant("M2", KILL_PY, test=PY_TEST)], env=env)
+        self.assertEqual(r.stderr.splitlines()[0], "mutrun: 2 mutants, 1 baseline, commit "
+                         f"{git(self.repo, 'rev-parse', 'HEAD')[:12]}, out {self.out}")
+        self.assertIn("no clone", r.stderr)
+
     def test_an_interrupt_during_a_baseline(self):
         marker = os.path.join(self.tmp, "running")
         proc = self.start([mutant("M1", KILL_PY, test=f": > {Q(marker)}; sleep 60")], self.out)
