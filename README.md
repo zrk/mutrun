@@ -362,7 +362,8 @@ so the trap is back. The venv goes with the clone.
 For `node_modules`, in every directory that has one, make a real directory and link its entries:
 the ignore rule `node_modules/` does not cover a symlink of that name, and every clone would go
 out of use. The packages of your own workspace are links in there that lead back to the working
-tree, the same trap: copy those links, here all under `@myscope`, and `.bin` as they are.
+tree, the same trap: copy those links, here all under `@myscope`, and `.bin` as they are. Either
+may be missing.
 
 ```toml
 setup = '''
@@ -370,9 +371,13 @@ set -e
 real=/abs/path/to/repo/node_modules
 mkdir node_modules
 find "$real" -mindepth 1 -maxdepth 1 ! -name .bin ! -name @myscope -exec ln -s '{}' node_modules/ ';'
-cp -RP "$real/.bin" "$real/@myscope" node_modules/    # without a workspace: "$real/.bin" alone
+for d in .bin @myscope; do [ ! -e "$real/$d" ] || cp -RP "$real/$d" node_modules/; done
 '''
 ```
+
+Copying them as they are works for relative links, as npm and pnpm make them; an absolute one
+still leads to the working tree, so make it again at the end of the setup:
+`ln -sfn "$PWD/packages/lib" node_modules/@myscope/lib`.
 
 ## Output
 
