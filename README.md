@@ -140,6 +140,10 @@ mutrun --version
 | `--out DIR` | a new or an empty directory outside the repo for the logs, `result.json` and the clones; default a new `mutrun-*` directory in `TMPDIR`, named in the first line and in the last |
 | `--keep` | the clones stay at the end, and each is named with the `git worktree remove` that takes it away; one that a test left dirty stays as it is, and needs `--force` there |
 
+A mutant that loops for ever holds its clone until `--timeout` and never counts as met. About ten
+times the seconds of the slowest baseline, and not less than 30, is a good value; better still,
+write the bug so that the loop ends.
+
 | exit | when |
 |---|---|
 | 0 | every mutant met its expectation |
@@ -196,6 +200,12 @@ expect = "killed"                       # default; "survived" when you know that
   every mutant once `--jobs` runs several of them side by side. Each of those reds would read
   as `killed`; with the witness they read as `accidental`. A mutant expected to survive needs
   none.
+- When you do not know yet which test fails, take a first look with `expect = "survived"` and no
+  witness on every mutant: `survived` is a hole, `KILLED` only says that the run was red, and
+  exit 1 is normal there. Then take each witness from `DIR/<id>.log`, remove the `expect` and
+  run the plan again.
+- To run a few mutants again, copy the plan and delete the other `[[mutant]]` blocks, nothing
+  else: a suite that no mutant uses is not run.
 - Every command goes to `/bin/sh -c`, with the environment of the caller minus the variables
   that point git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like).
 - Whatever a setup, gate or test writes into the tree has to be ignored by the committed
@@ -294,6 +304,11 @@ the text of that line also turns up when the test crashes there for another reas
 `accidental` passes for `killed`. Prefer these to the wording of a shell's error, which
 depends on the machine.
 
+The mark of the runner alone (`✖`, `●`, `FAILED`) or a bare `AssertionError` is no witness: any
+other red test prints it, and with some runners a file that does not load does too. The name
+alone is none either: some runners print it for a test that passes. Take the two together,
+`✖ adds two` for node:test or `FAIL: test_add` for unittest.
+
 What else makes a verdict lie, beyond the reach of mutrun:
 
 - The test has to run the files of the clone. A suite that runs an installed copy, or a copy
@@ -337,6 +352,21 @@ run = ".venv/bin/python -m pytest -q tests"    # the python of the clone, by a r
 `$PWD/src` is the directory that holds the package, `$PWD` where there is no `src`. Start tools
 as `.venv/bin/python -m NAME`: the scripts in the `bin` of the real venv start its python, and
 so the trap is back. The venv goes with the clone.
+
+For `node_modules`, in every directory that has one, make a real directory and link its entries:
+the ignore rule `node_modules/` does not cover a symlink of that name, and every clone would go
+out of use. The packages of your own workspace are links in there that lead back to the working
+tree, the same trap: copy those links as they are.
+
+```toml
+setup = '''
+set -e
+real=/abs/path/to/repo/node_modules
+mkdir node_modules
+find "$real" -mindepth 1 -maxdepth 1 ! -name @myscope -exec ln -s '{}' node_modules/ ';'
+cp -RP "$real/@myscope" node_modules/    # the packages of the workspace; only where there is one
+'''
+```
 
 ## Output
 
