@@ -35,7 +35,7 @@ try:
 except ImportError:  # Python older than 3.11
     tomllib = None
 
-VERSION = "0.1.1"  # the newest one of CHANGELOG.md
+VERSION = "0.1.1"   # the newest one of CHANGELOG.md
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 PLAN_KEYS = {"repo", "ref", "cwd", "setup", "check", "suite", "mutant"}
 MUTANT_KEYS = {"id", "file", "old", "new", "test", "suite", "witness", "expect"}
@@ -55,7 +55,7 @@ RAN_A_TEST = re.compile("^Ran [1-9]|pass|fail|error|skipped.* in ")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 GRACE = 2.0        # seconds from TERM to KILL for what is left of a process group
 SETTLE = 1.0       # seconds until the second look at a clone that is not clean
-SETUP_FLOOR = 600.0  # seconds: setup gets the timeout of a test or this, the longer of the two
+SETUP_FLOOR = 600.0   # seconds: setup gets the timeout of a test or this, the longer of the two
 # Variables that point git at another repository, index or work tree. Git in a clone, the calls
 # of mutrun and those of a test alike, has to see that clone and nothing else.
 GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
